@@ -1,0 +1,312 @@
+"""ARC_Muse test suite - all in simulation mode, no GPIO required."""
+
+import copy
+
+import numpy as np
+import pytest
+
+from kinematics import Kinematics
+from robot import Robot
+from safety import DisarmedError
+from voice_parser import parse_command
+
+EXPECTED_GPIO = {
+    "base": 23,
+    "shoulder": 18,
+    "elbow": 24,
+    "wrist_pitch": 17,
+    "wrist_roll": 27,
+    "gripper": 22,
+}
+
+EXPECTED_LIMITS = {
+    "base": (-90, 90),
+    "shoulder": (-67, 65),
+    "elbow": (-90, 87),
+    "wrist_pitch": (-90, 28),
+    "wrist_roll": (-90, 90),
+    "gripper": (-58, 30),
+}
+
+
+# -- config / hardware truth ------------------------------------------
+
+
+def test_config_gpio_map_matches_real_arm(config):
+    pins = {name: cfg["pin"] for name, cfg in config["joints"].items()}
+    assert pins == EXPECTED_GPIO
+    assert config["buzzer"]["pin"] == 25
+
+
+def test_config_limits_match_real_arm(config):
+    for name, (lo, hi) in EXPECTED_LIMITS.items():
+        cfg = config["joints"][name]
+        assert (cfg["min_angle"], cfg["max_angle"]) == (lo, hi), name
+    for cfg in config["joints"].values():
+        assert cfg["min_pw"] == 0.0005
+        assert cfg["max_pw"] == 0.0025
+
+
+def test_robot_starts_disarmed_and_at_home(robot):
+    assert robot.armed is False
+    assert robot.get_current_angles()["shoulder"] == -30  # home, unmoved
+
+
+# -- safe limits raise, never clamp -------------------------------------
+
+
+def test_safe_limit_violation_raises(armed_robot):
+    with pytest.raises(ValueError):
+        armed_robot.move_joint("shoulder", 100)
+    with pytest.raises(ValueError):
+        armed_robot.move_joint("wrist_pitch", 29)  # limit is 28
+    with pytest.raises(ValueError):
+        armed_robot.move_joint("gripper", -70)
+
+
+def test_move_all_validates_before_moving(armed_robot):
+    before = armed_robot.get_current_angles()
+    with pytest.raises(ValueError):
+        armed_robot.move_all({"base": 10, "shoulder": 999})
+    # Atomic failure: base must NOT have moved on its own.
+    assert armed_robot.get_current_angles() == before
+
+
+def test_ramped_move_lands_on_target(armed_robot):
+    armed_robot.move_joint("base", 30)
+    assert armed_robot.get_current_angles()["base"] == 30
+    servo = armed_robot.joints["base"].servo
+    # Ramped = the servo saw intermediate angles, not one jump.
+    assert len(servo.history) > 2
+    assert servo.history[-1] == 30
+
+
+# -- arm / disarm ---------------------------------------------------------
+
+
+def test_disarmed_motion_refused(robot):
+    with pytest.raises(DisarmedError):
+        robot.move_joint("base", 10)
+    with pytest.raises(DisarmedError):
+        robot.go_to_pose("home")
+    with pytest.raises(DisarmedError):
+        robot.grasp("pen")
+    with pytest.raises(DisarmedError):
+        robot.open_gripper()
+
+
+def test_sleep_disarms_again(armed_robot):
+    armed_robot.disarm()
+    with pytest.raises(DisarmedError):
+        armed_robot.move_joint("base", 10)
+
+
+# -- gripper: per-object grasp, never the old hard close -------------------
+
+
+def test_no_hard_close_preset_in_config(config):
+    presets = config.get("gripper_presets", {})
+    assert "close" not in presets
+    # The ARC_Grok burnout preset must not exist anywhere in objects:
+    for name, obj in config["objects"].items():
+        assert obj["grasp_angle"] <= 0, name
+        assert obj["grasp_angle"] != 20, name
+
+
+def test_grasp_never_exceeds_object_angle(armed_robot):
+    for name, obj in armed_robot.config["objects"].items():
+        armed_robot.open_gripper()
+        armed_robot.joints["gripper"].servo.history.clear()
+        final = armed_robot.grasp(name)
+        target = obj["grasp_angle"]
+        assert final == target
+        assert final <= 0  # never past loosely closed
+        history = armed_robot.joints["gripper"].servo.history
+        assert max(history) <= target
+        assert 20 not in history
+
+
+def test_grasp_steps_in_small_increments(armed_robot):
+    armed_robot.open_gripper()
+    servo = armed_robot.joints["gripper"].servo
+    servo.history.clear()
+    armed_robot.grasp("screwdriver")  # from -58 to -10
+    steps = servo.history
+    assert len(steps) > 3  # stepped, not one jump
+    diffs = [b - a for a, b in zip([-58] + steps[:-1], steps)]
+    assert all(0 < d <= armed_robot.grasp_step_deg + 1e-9 for d in diffs)
+
+
+def test_grasp_refuses_angle_past_loosely_closed(robot):
+    cfg = copy.deepcopy(robot.config)
+    cfg["objects"]["pen"]["grasp_angle"] = 20  # the old ARC_Grok close
+    bad = Robot(config=cfg, sim=True)
+    bad.arm()
+    with pytest.raises(ValueError):
+        bad.grasp("pen")
+
+
+# -- grip hold timeout ------------------------------------------------------
+
+
+def test_hold_timeout_warns_then_eases_off(armed_robot, clock, config):
+    # Shorten the thresholds via the fake clock instead: grasp at t0,
+    # then jump the clock past warn (45s) and release (60s) defaults.
+    armed_robot.grasp("pen")
+    start_angle = armed_robot.get_current_angles()["gripper"]
+
+    clock.advance(50)  # past warn, before release
+    assert armed_robot.check_safety() == "warn"
+    assert armed_robot.get_current_angles()["gripper"] == start_angle
+
+    clock.advance(20)  # 70s total: past release
+    assert armed_robot.check_safety() == "ease_off"
+    eased = armed_robot.get_current_angles()["gripper"]
+    assert eased == start_angle - config["safety"]["grip_ease_off_deg"]
+    # Hold tracking cleared: no repeated ease-off.
+    assert armed_robot.check_safety() is None
+
+
+def test_hold_timeout_with_short_config_values(config, clock):
+    cfg = copy.deepcopy(config)
+    cfg["safety"]["grip_warn_s"] = 0.2
+    cfg["safety"]["grip_release_s"] = 0.4
+    r = Robot(config=cfg, sim=True, clock=clock)
+    r.arm()
+    r.grasp("pen")
+    clock.advance(0.25)
+    assert r.check_safety() == "warn"
+    clock.advance(0.25)
+    assert r.check_safety() == "ease_off"
+
+
+def test_open_gripper_ends_hold(armed_robot, clock):
+    armed_robot.grasp("pen")
+    armed_robot.open_gripper()
+    clock.advance(3600)
+    assert armed_robot.check_safety() is None
+
+
+# -- current sensor stub ------------------------------------------------------
+
+
+class _FakeReader:
+    def __init__(self, ma):
+        self._ma = ma
+
+    def read_current_ma(self):
+        return self._ma
+
+
+def test_current_sensor_disabled_by_default(robot):
+    # No INA219 fitted: reading is None and safety check is a no-op.
+    assert robot.current_reader.read_current_ma() is None
+    assert robot.check_safety() is None
+
+
+def test_current_over_threshold_backs_off(config, clock):
+    cfg = copy.deepcopy(config)
+    cfg["safety"]["current_sensor"]["enabled"] = True
+    r = Robot(config=cfg, sim=True, clock=clock,
+              current_reader=_FakeReader(1500))  # threshold is 800 mA
+    r.arm()
+    r.grasp("screwdriver")
+    before = r.get_current_angles()["gripper"]
+    assert r.check_safety() == "current_backoff"
+    after = r.get_current_angles()["gripper"]
+    assert after == before - cfg["safety"]["grip_backoff_deg"]
+
+
+# -- kinematics -----------------------------------------------------------------
+
+
+def test_forward_kinematics_home_pose(config):
+    kin = Kinematics(config)
+    grip = kin.forward(config["poses"]["home"], "grip")
+    x, y, z = (float(v) for v in grip)
+    # Sane values: roughly in front (x>0), centred (y~0), above the
+    # base top and within the arm's total reach (~365 mm of links).
+    assert x > 0
+    assert abs(y) < 1e-6
+    assert 15 < z < 434
+    assert np.linalg.norm(grip) < 500
+
+
+def test_cartesian_step_reduces_error(config):
+    kin = Kinematics(config)
+    angles = dict(config["poses"]["home"])
+    q, reached, target, error, clamped = kin.cartesian_step(
+        angles, 10, 0, 0)
+    start_error = float(np.linalg.norm(
+        target - kin.forward(angles, "grip")))
+    assert start_error == pytest.approx(10.0, abs=0.01)
+    assert error < start_error
+    assert error < 2.0
+    for name, angle in q.items():
+        lo, hi = kin.limits[name]
+        assert lo <= angle <= hi
+
+
+# -- voice parser -----------------------------------------------------------------
+
+
+def _parse(text, config):
+    return parse_command(
+        text,
+        place_words=config["voice"]["place_words"],
+        procedures=config["procedures"].keys(),
+        objects=config["objects"].keys(),
+    )
+
+
+def test_parse_fetch(config):
+    assert _parse("fetch screwdriver", config) == {
+        "action": "fetch", "object": "screwdriver"}
+    assert _parse("fetch the pen", config) == {
+        "action": "fetch", "object": "pen"}
+    assert _parse("fetch parts cup", config) == {
+        "action": "fetch", "object": "parts_cup"}
+
+
+def test_parse_open_and_close(config):
+    assert _parse("open", config) == {"action": "gripper_open"}
+    assert _parse("open gripper", config) == {"action": "gripper_open"}
+    # "close" must NOT produce a hard-close command any more.
+    result = _parse("close", config)
+    assert result == {"action": "grasp_unspecified"}
+    assert _parse("grasp pen", config) == {
+        "action": "grasp", "object": "pen"}
+
+
+def test_parse_nudge(config):
+    result = _parse("forward a bit", config)
+    assert result == {"action": "nudge", "dx": 5, "dy": 0, "dz": 0}
+    result = _parse("up one centimetre", config)
+    assert result == {"action": "nudge", "dx": 0, "dy": 0, "dz": 10}
+    result = _parse("left a bit", config)
+    assert result == {"action": "nudge", "dx": 0, "dy": 5, "dz": 0}
+
+
+def test_parse_misc_phrases(config):
+    assert _parse("wake", config) == {"action": "wake"}
+    assert _parse("sleep", config) == {"action": "sleep"}
+    assert _parse("return", config) == {"action": "return"}
+    assert _parse("release", config) == {"action": "release"}
+    assert _parse("wave", config) == {"action": "sequence", "name": "wave"}
+    assert _parse("go to torch", config) == {
+        "action": "go_place", "name": "torch"}
+    assert _parse("shoulder thirty", config) == {
+        "action": "move", "joint": "shoulder", "angle": 30}
+
+
+# -- bench assistant refuses uncalibrated work ------------------------------------
+
+
+def test_bench_fetch_refuses_uncalibrated(armed_robot, tmp_path):
+    from bench import BenchAssistant
+    from places import PlaceBook
+
+    places = PlaceBook(path=str(tmp_path / "places.json"))
+    bench = BenchAssistant(armed_robot, places)
+    assert bench.fetch("screwdriver") is False
+    assert bench.current_object is None

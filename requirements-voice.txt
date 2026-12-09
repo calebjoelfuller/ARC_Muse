@@ -1,0 +1,5 @@
+# Optional: only needed for microphone voice mode (voice_control.py).
+# The keyboard CLI and the voice *parser* work without these.
+-r requirements.txt
+vosk
+pyaudio
