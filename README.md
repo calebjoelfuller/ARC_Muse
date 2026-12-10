@@ -93,6 +93,19 @@ pip install -r requirements.txt           # gpiozero, pigpio, numpy
 python3 main.py
 ```
 
+### Tests on the Pi
+
+pytest is **not** installed by default, so `python3 -m pytest tests/`
+fails with `No module named pytest` until you install it. Use apt —
+it installs into the system Python that `python3` actually uses
+(plain `pip install pytest` is blocked on newer Raspberry Pi OS by
+the externally-managed-environment rule):
+
+```bash
+sudo apt install -y python3-pytest
+python3 -m pytest tests/ -q    # expect: 24 passed
+```
+
 Optional voice mode (Vosk model folder `vosk-model-small-en-us-0.15`
 next to main.py, as with ARC_Grok):
 
@@ -108,6 +121,9 @@ pip install numpy pytest
 python3 main.py --sim     # mock servos; everything else is real
 python3 -m pytest tests/  # the test suite runs in sim mode too
 ```
+
+On the Pi, use `sudo apt install -y python3-pytest` instead of
+`pip install pytest` — see "Tests on the Pi" above.
 
 ### First run checklist
 
