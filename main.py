@@ -5,10 +5,11 @@ ARC_Muse - main orchestration / CLI.
     python3 main.py            real arm (needs pigpiod running)
     python3 main.py --sim      simulation: mock servos, runs anywhere
 
-ARC starts DISARMED and does not move. Type `wake` to arm it.
+ARC starts DISARMED, folded at REST, and does not move. Type `wake`:
+it arms and rises to HOME (basic alert) - that rise is the sign it's on.
 
 Commands:
-  wake / arm            arm (enable motion)     sleep / disarm   disarm
+  wake / arm            arm + rise to home      sleep / disarm   back to rest, disarm
   <joint> <angle>       e.g. shoulder -30   (aliases: pitch, roll, grip)
   pose <name>           home / rest / stretch (bare name works too)
   go <place>            go to a taught place
@@ -118,7 +119,7 @@ def execute(ctx, cmd):
             if sound:
                 sound.ack()
         elif action == "sleep":
-            robot.disarm()
+            robot.sleep()
             if sound:
                 sound.rest()
         elif action == "quit":
@@ -439,8 +440,9 @@ def main(argv=None):
     print("=" * 54)
     print(robot.status())
     print(kin.format_xyz(robot.get_current_angles()))
-    print("\nSoftware assumes the arm is physically at the home pose.")
+    print("\nSoftware assumes the arm is physically at REST (folded, as parked).")
     print("If it isn't, move it there by hand (power off) before waking.")
+    print("Wake arms it and rises to HOME (basic alert).")
 
     try:
         keyboard_loop(ctx)

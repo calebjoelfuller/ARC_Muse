@@ -5,10 +5,13 @@ and the safety hooks.
 Design rules (the whole point of ARC_Muse, from the Dec 2026 audit):
 
 - NO motion on startup, NO auto-home. Robot() only builds objects and
-  records where the software *believes* the arm is (initialised to the
-  home pose - verify the arm is actually there before waking it).
-  Motion requires safety.arm() first ("wake" in the CLI); every motion
-  method calls require_armed().
+  records where the software *believes* the arm is. Per Caleb
+  (2026-12-12), the arm is parked folded at the REST pose, so startup
+  assumes REST - verify the arm is actually folded before waking it.
+  "Wake" (safety.arm() + home()) is the activation: it rises to the
+  HOME pose - shoulder angled back, forearm straight out - the
+  "basic alert" position that shows ARC is on. Sleep and shutdown
+  return it to REST. Every motion method calls require_armed().
 
 - Safe limits RAISE (GPT repo pattern). move_all() validates every
   target before anything moves, so a bad pose fails atomically instead
@@ -75,8 +78,10 @@ class Robot:
         self.grasp_step_deg = float(motion.get("grasp_step_deg", 4))
         self.grasp_step_pause = float(motion.get("grasp_step_pause_s", 0.05))
 
-        # Software's believed position: the home pose, WITHOUT moving.
-        home = self.config.get("poses", {}).get("home", {})
+        # Software's believed position: the startup pose (REST, folded -
+        # how the arm is parked), WITHOUT moving anything.
+        startup_name = self.config.get("startup_pose", "rest")
+        startup = self.config.get("poses", {}).get(startup_name, {})
         self.joints = {}
         for name, cfg in self.config["joints"].items():
             servo = create_servo(
@@ -91,7 +96,7 @@ class Robot:
                 servo=servo,
                 safe_min_angle=cfg["min_angle"],
                 safe_max_angle=cfg["max_angle"],
-                initial_angle=home.get(name, 0),
+                initial_angle=startup.get(name, 0),
             )
         self.current_angles = {
             name: joint.angle for name, joint in self.joints.items()
@@ -124,8 +129,23 @@ class Robot:
         return self.safety.armed
 
     def arm(self):
+        """Wake: arm, then rise from REST to HOME (basic alert).
+
+        The move to home IS the sign ARC is on (Caleb, 2026-12-12) -
+        it is ramped and synchronised like every other move.
+        """
         self.safety.arm()
-        print("ARC armed. (No motion yet - command something.)")
+        print("ARC armed - rising to home (basic alert).")
+        self.home()
+
+    def sleep(self):
+        """Return to REST (folded, as parked), then disarm."""
+        if self.armed:
+            try:
+                self.rest()
+            except Exception as e:
+                print(f"Could not reach rest pose ({e}); disarming anyway.")
+        self.disarm()
 
     def disarm(self):
         self.safety.disarm()

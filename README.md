@@ -127,15 +127,18 @@ On the Pi, use `sudo apt install -y python3-pytest` instead of
 
 ### First run checklist
 
-1. Software assumes the arm is **physically at the home pose** at
-   startup. If it isn't, move it there by hand with power off.
-2. ARC starts **disarmed and does not move**. Type `wake`.
-3. Try `status`, a small joint move, `home`. Then `sleep` to disarm.
+1. Software assumes the arm is **physically at REST** (folded, as
+   parked) at startup. If it isn't, move it there by hand with power off.
+2. ARC starts **disarmed and does not move**. Type `wake` — it arms and
+   rises to **HOME (basic alert)**: shoulder angled back, forearm
+   straight out. That rise is the sign ARC is on.
+3. Try `status`, a small joint move, `home`. Then `sleep` — it folds
+   back to REST and disarms. `quit` does the same, then detaches.
 
 ## Commands
 
 ```
-wake / arm            arm (enable motion)     sleep / disarm   disarm
+wake / arm            arm + rise to home      sleep / disarm   back to rest, disarm
 <joint> <angle>       shoulder -30   (aliases: pitch, roll, grip)
 pose <name>           home / rest / stretch (bare name works too)
 go <place>            go to a taught place

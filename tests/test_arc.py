@@ -47,9 +47,31 @@ def test_config_limits_match_real_arm(config):
         assert cfg["max_pw"] == 0.0025
 
 
-def test_robot_starts_disarmed_and_at_home(robot):
+def test_robot_starts_disarmed_and_at_rest(robot):
+    # Caleb (2026-12-12): the arm is parked folded at REST, so startup
+    # assumes REST - no motion, not armed.
     assert robot.armed is False
-    assert robot.get_current_angles()["shoulder"] == -30  # home, unmoved
+    angles = robot.get_current_angles()
+    assert angles["shoulder"] == -64  # rest, unmoved
+    assert angles["elbow"] == -76
+
+
+def test_wake_rises_to_home_alert(robot):
+    # Wake is the activation: arm + rise to HOME (basic alert).
+    robot.arm()
+    assert robot.armed is True
+    angles = robot.get_current_angles()
+    assert angles["shoulder"] == -30  # home: shoulder angled back
+    assert angles["elbow"] == -30     # home: forearm straight out
+
+
+def test_sleep_returns_to_rest(armed_robot):
+    armed_robot.move_joint("shoulder", -20)
+    armed_robot.sleep()
+    assert armed_robot.armed is False
+    angles = armed_robot.get_current_angles()
+    assert angles["shoulder"] == -64  # back at rest, folded
+    assert angles["elbow"] == -76
 
 
 # -- safe limits raise, never clamp -------------------------------------
