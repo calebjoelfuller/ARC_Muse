@@ -155,6 +155,8 @@ hold                  bench assistant: hold carried object at handover
 sequence <name>       wave / nod / yes / shake / confused / point / drop
 procedure <name>      take / give
 beep [tune]           ack / happy / sad / warn / rest / ...
+sound on|off          buzzer on/off (mute keeps the volume setting)
+volume [0..1|up|down|quiet|normal|loud|off]   buzzer volume (bare = report)
 status                joint angles + grip xyz from kinematics
 parse <text>          test the voice parser on a phrase (no motion)
 voice                 voice mode (optional deps required)

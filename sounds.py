@@ -1,23 +1,31 @@
 """
-Buzzer sounds for ARC - simplified from ARC_Grok's version.
+Buzzer sounds for ARC - passive piezo on one GPIO, transistor driven.
 
-ARC_Grok drove the passive piezo with pigpio waves because pigpio's
-fixed PWM frequencies mangle melodies. That engine worked but was the
-single most complicated module in the repo for the least critical
-feature. ARC_Muse uses gpiozero's TonalBuzzer instead: shorter, and
-the tunes (ack/happy/sad/warn/rest + the personality set in config)
-still read clearly as beeps even if pitch accuracy is not perfect.
+Tunes live in config.json under buzzer.tunes. Volume 0.0..1.0 in config
+(and via the `volume` / `sound` commands) is perceived loudness.
 
-Volume: TonalBuzzer has no real volume control on a piezo, so
-set_volume() only stores the value (ARC_Grok's pulse-density trick is
-dropped - noted here so nobody goes looking for it).
+Engine: pigpio *waves* with pulse-density volume, ported back from
+ARC_Grok (2026-12-13, after Caleb found the volume control did nothing
+on the first real run). Why not gpiozero TonalBuzzer / plain PWM:
 
-In simulation mode, or if the buzzer/GPIO cannot be opened for any
-reason, the buzzer disables itself quietly and every method is a
-no-op. Sound must never be able to stop the arm working.
+- pigpio software PWM only supports ~18 fixed frequencies, so musical
+  notes collapse onto those steps and melodies sound wrong. Waves give
+  each note its true Hz.
+- Volume cannot be a simple duty cycle on a piezo + transistor: every
+  cycle still slams full voltage, so 0.1 and 1.0 sound almost the same.
+  Pulse density instead: volume 1.0 is a full square wave; 0.1 is a
+  sparse train of short pulses at that pitch. Density = volume squared
+  (perceived loudness is roughly logarithmic).
+
+An earlier ARC_Muse simplification used TonalBuzzer and stored the
+volume value without applying it - always max volume. That was a
+regression from the Grok version, which worked; this restores it.
+
+In simulation mode, or if pigpio/the daemon cannot be reached, the
+buzzer disables itself quietly and every method is a no-op. Sound must
+never be able to stop the arm working.
 """
 
-import math
 import time
 
 DEFAULT_TUNES = {
@@ -33,19 +41,29 @@ DEFAULT_TUNES = {
         {"freq": 350, "ms": 70},
     ],
     "rest": [{"sweep": [1000, 280], "steps": 8, "ms": 180}],
+    "question": [
+        {"freq": 420, "ms": 70},
+        {"silence": 40},
+        {"freq": 760, "ms": 90},
+    ],
+    "defeated": [
+        {"freq": 640, "ms": 90},
+        {"silence": 40},
+        {"freq": 260, "ms": 200},
+    ],
 }
 
+# pigpio default sample is 5 us; keep carrier a multiple of that.
+CARRIER_US = 20
+
 VOLUME_WORDS = {"off": 0.0, "quiet": 0.15, "normal": None, "loud": 0.65}
-
-
-def _freq_to_midi(freq):
-    return 69 + 12 * math.log2(float(freq) / 440.0)
 
 
 class ArcBuzzer:
     def __init__(self, config, sim=False):
         cfg = config.get("buzzer", {}) or {}
         self.pin = int(cfg.get("pin", 25))
+        self.kind = cfg.get("type", "passive")
         self.tunes = cfg.get("tunes") or DEFAULT_TUNES
         try:
             vol = float(cfg.get("volume", 0.35))
@@ -53,26 +71,49 @@ class ArcBuzzer:
             vol = 0.35
         self.default_volume = max(0.0, min(1.0, vol))
         self.volume = self.default_volume
+        self.muted = False
         self.enabled = False
-        self._buzzer = None
+        self._pi = None
+        self._pigpio = None
+        self._wid = None
+        self._pinbit = 1 << self.pin
 
         if sim or not cfg.get("enabled", False):
             return
         try:
-            from gpiozero import TonalBuzzer
-            from gpiozero.pins.pigpio import PiGPIOFactory
+            import pigpio
 
-            self._buzzer = TonalBuzzer(self.pin, pin_factory=PiGPIOFactory())
+            self._pigpio = pigpio
+            self._pi = pigpio.pi()
+            if not self._pi.connected:
+                raise RuntimeError("pigpio daemon not running")
+            self._pi.set_mode(self.pin, pigpio.OUTPUT)
+            self._pi.write(self.pin, 0)
             self.enabled = True
+            self._report()
         except Exception as e:
             print(f"Buzzer unavailable ({e}); running silent.")
-            self._buzzer = None
+            self._pi = None
             self.enabled = False
 
-    # -- volume (stored only - see module docstring) -------------------
+    # -- volume / mute ---------------------------------------------------
+
+    def _density(self):
+        return self.volume * self.volume
+
+    def _report(self):
+        state = "muted" if self.muted else f"volume={self.volume:.2f}"
+        print(
+            f"Buzzer ({self.kind}) on GPIO {self.pin}, {state} "
+            f"(density {self._density():.0%}) [wave engine]"
+        )
 
     def set_volume(self, volume):
+        """Live loudness 0.0..1.0. Does not rewrite config.json."""
         self.volume = max(0.0, min(1.0, float(volume)))
+        if self.volume > 0:
+            self.muted = False
+        self._report()
         return self.volume
 
     def nudge_volume(self, delta):
@@ -88,36 +129,118 @@ class ArcBuzzer:
             target = self.default_volume
         return self.set_volume(target)
 
-    # -- playing --------------------------------------------------------
+    def set_muted(self, muted):
+        """Sound on/off, keeping the volume setting for when it returns."""
+        self.muted = bool(muted)
+        self._report()
+        return self.muted
 
-    def _tone(self, freq, seconds):
-        if not self.enabled or self._buzzer is None:
-            time.sleep(seconds)
+    # -- playing -----------------------------------------------------------
+
+    def _stop_wave(self):
+        if self._pi is None:
             return
         try:
-            self._buzzer.play(_freq_to_midi(freq))
-            time.sleep(seconds)
-            self._buzzer.stop()
+            self._pi.wave_tx_stop()
         except Exception:
+            pass
+        if self._wid is not None:
+            try:
+                self._pi.wave_delete(self._wid)
+            except Exception:
+                pass
+            self._wid = None
+        try:
+            self._pi.write(self.pin, 0)
+        except Exception:
+            pass
+
+    def _density_pulses(self, freq):
+        """One audio period: square wave whose ON half is density-gated."""
+        pigpio = self._pigpio
+        period_us = int(round(1_000_000.0 / freq))
+        if period_us < CARRIER_US * 2:
+            period_us = CARRIER_US * 2
+        high_us = period_us // 2
+        low_us = period_us - high_us
+
+        n = max(1, high_us // CARRIER_US)
+        remainder = high_us - n * CARRIER_US
+        n_on = int(round(n * self._density()))
+        if self.volume <= 0:
+            n_on = 0
+        else:
+            n_on = max(1, min(n, n_on))
+
+        pulses = []
+        acc = 0
+        for _ in range(n):
+            acc += n_on
+            if n_on and acc >= n:
+                acc -= n
+                pulses.append(pigpio.pulse(self._pinbit, 0, CARRIER_US))
+            else:
+                pulses.append(pigpio.pulse(0, self._pinbit, CARRIER_US))
+        if remainder:
+            pulses.append(pigpio.pulse(0, self._pinbit, remainder))
+        pulses.append(pigpio.pulse(0, self._pinbit, low_us))
+        return pulses
+
+    def _tone(self, freq, seconds):
+        """Play one note at the true frequency (Hz), density-gated."""
+        if not self.enabled or self._pi is None:
+            return
+        if self.muted or self.volume <= 0 or seconds <= 0:
+            return
+
+        freq = max(50, min(8000, int(round(freq))))
+
+        if self.kind == "active":
+            self._pi.write(self.pin, 1)
             time.sleep(seconds)
+            self._pi.write(self.pin, 0)
+            return
+
+        self._stop_wave()
+        try:
+            self._pi.wave_add_new()
+            self._pi.wave_add_generic(self._density_pulses(freq))
+            wid = self._pi.wave_create()
+            if wid < 0:
+                print(f"Buzzer wave_create failed: {wid}")
+                return
+            self._wid = wid
+            self._pi.wave_send_repeat(wid)
+            time.sleep(seconds)
+        finally:
+            self._stop_wave()
+
+    def _sweep(self, start, end, steps, total):
+        if steps < 2:
+            self._tone(end, total)
+            return
+        dt = total / steps
+        for i in range(steps):
+            f = start + (end - start) * i / (steps - 1)
+            self._tone(f, dt)
 
     def play(self, name):
-        tune = self.tunes.get(name)
-        if not tune:
+        """Play a named tune from config (or built-in defaults)."""
+        notes = self.tunes.get(name)
+        if not notes:
+            print(f"Unknown tune: {name}")
             return
-        for note in tune:
-            ms = float(note.get("ms", 60))
+        for note in notes:
             if "silence" in note:
-                time.sleep(float(note["silence"]) / 1000.0)
+                time.sleep(max(0.0, float(note["silence"]) / 1000.0))
             elif "sweep" in note:
                 start, end = note["sweep"]
-                steps = max(1, int(note.get("steps", 8)))
-                per = (ms / 1000.0) / steps
-                for i in range(steps + 1):
-                    freq = start + (end - start) * i / steps
-                    self._tone(freq, per)
+                steps = int(note.get("steps", 8))
+                total = float(note.get("ms", 160)) / 1000.0
+                self._sweep(start, end, steps, total)
             elif "freq" in note:
-                self._tone(float(note["freq"]), ms / 1000.0)
+                self._tone(float(note["freq"]),
+                           float(note.get("ms", 50)) / 1000.0)
 
     def ack(self):
         self.play("ack")
@@ -135,11 +258,12 @@ class ArcBuzzer:
         self.play("rest")
 
     def close(self):
-        if self._buzzer is not None:
+        self._stop_wave()
+        if self._pi is not None:
             try:
-                self._buzzer.stop()
-                self._buzzer.close()
+                self._pi.write(self.pin, 0)
             except Exception:
                 pass
-            self._buzzer = None
+            # Do not pi.stop() - the servos share the same daemon.
+            self._pi = None
         self.enabled = False

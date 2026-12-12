@@ -26,6 +26,8 @@ Commands:
   sequence <name>       wave / nod / yes / shake / ...
   procedure <name>      take / give / ...
   beep [tune]           ack / happy / sad / warn / rest / ...
+  sound on|off          buzzer on/off (mute keeps the volume setting)
+  volume [0..1|up|down|quiet|normal|loud|off]   buzzer volume (bare = report)
   status                joint angles + grip xyz (kinematics)
   parse <text>          test the voice parser on a phrase, no motion
   voice                 enter voice mode (needs requirements-voice.txt)
@@ -236,6 +238,29 @@ def execute(ctx, cmd):
                 sound.play(cmd.get("tune", "happy"))
             else:
                 print("No buzzer")
+        elif action == "sound":
+            if not sound:
+                print("No buzzer")
+            else:
+                sound.set_muted(not cmd.get("on", True))
+                if cmd.get("on", True):
+                    sound.ack()
+        elif action == "volume":
+            if not sound:
+                print("No buzzer")
+            elif "delta" in cmd:
+                sound.nudge_volume(float(cmd["delta"]))
+                sound.ack()
+            elif "level" in cmd:
+                level = cmd["level"]
+                try:
+                    sound.set_volume(float(level))
+                    sound.ack()
+                except (TypeError, ValueError):
+                    if sound.volume_word(level) is not None:
+                        sound.ack()
+            else:
+                sound._report()
         elif action == "status":
             print(robot.status())
             print(ctx.kin.format_xyz(robot.get_current_angles()))
@@ -288,6 +313,18 @@ def parse_cli(raw, ctx):
     if cmd == "beep":
         tune = parts[1] if len(parts) > 1 else "happy"
         return {"action": "beep", "tune": tune}
+    if cmd == "sound" and len(parts) > 1 and parts[1] in ("on", "off"):
+        return {"action": "sound", "on": parts[1] == "on"}
+    if cmd in ("mute", "unmute"):
+        return {"action": "sound", "on": cmd == "unmute"}
+    if cmd == "volume":
+        if len(parts) == 1:
+            return {"action": "volume"}
+        if parts[1] == "up":
+            return {"action": "volume", "delta": 0.1}
+        if parts[1] == "down":
+            return {"action": "volume", "delta": -0.1}
+        return {"action": "volume", "level": parts[1]}
     if cmd == "more":
         return {"action": "more"}
     if cmd == "less":

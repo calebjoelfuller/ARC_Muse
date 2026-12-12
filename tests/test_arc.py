@@ -8,6 +8,7 @@ import pytest
 from kinematics import Kinematics
 from robot import Robot
 from safety import DisarmedError
+from sounds import ArcBuzzer
 from voice_parser import parse_command
 
 EXPECTED_GPIO = {
@@ -346,3 +347,38 @@ def test_bench_fetch_refuses_uncalibrated(armed_robot, tmp_path):
     bench = BenchAssistant(armed_robot, places)
     assert bench.fetch("screwdriver") is False
     assert bench.current_object is None
+
+
+# -- buzzer volume / mute (pulse-density engine, ported from ARC_Grok) ---------
+
+
+def test_buzzer_volume_and_mute(config):
+    # Regression (2026-12-13): volume used to be stored but never applied
+    # (TonalBuzzer is always full square wave = max volume).
+    buzzer = ArcBuzzer(config, sim=True)
+    assert buzzer.volume == config["buzzer"]["volume"]  # config applied
+    assert buzzer._density() == pytest.approx(buzzer.volume ** 2)
+    assert buzzer.set_volume(0.5) == 0.5
+    assert buzzer._density() == pytest.approx(0.25)
+    assert buzzer.set_volume(2.0) == 1.0  # clamped
+    assert buzzer.volume_word("quiet") == 0.15
+    assert buzzer.volume_word("off") == 0.0
+    assert buzzer.volume_word("normal") == buzzer.default_volume
+    assert buzzer.nudge_volume(0.1) == pytest.approx(
+        buzzer.default_volume + 0.1)
+    # Mute is separate from volume and survives a volume report.
+    buzzer.set_muted(True)
+    assert buzzer.muted is True
+    buzzer.play("ack")  # silent no-op in sim, must not raise or hang
+    buzzer.set_muted(False)
+    assert buzzer.muted is False
+
+
+def test_voice_volume_and_sound_commands(config):
+    assert _parse("volume quiet", config) == {
+        "action": "volume", "level": "quiet"}
+    assert _parse("quieter", config) == {"action": "volume", "delta": -0.1}
+    assert _parse("louder", config) == {"action": "volume", "delta": 0.1}
+    assert _parse("sound off", config) == {"action": "sound", "on": False}
+    assert _parse("sound on", config) == {"action": "sound", "on": True}
+    assert _parse("mute", config) == {"action": "sound", "on": False}

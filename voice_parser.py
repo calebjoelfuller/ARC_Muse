@@ -263,6 +263,21 @@ def parse_command(text, bit_mm=DEFAULT_BIT_MM, place_words=(),
             return {"action": "forget", "name": name}
         return None
 
+    if "mute" in words or words[:2] == ["sound", "off"]:
+        return {"action": "sound", "on": False}
+
+    if "unmute" in words or words[:2] == ["sound", "on"]:
+        return {"action": "sound", "on": True}
+
+    if words and words[0] == "volume" and len(words) > 1:
+        return {"action": "volume", "level": words[1]}
+
+    if "quieter" in words:
+        return {"action": "volume", "delta": -0.1}
+
+    if "louder" in words:
+        return {"action": "volume", "delta": 0.1}
+
     if "home" in words:
         return {"action": "home"}
 
