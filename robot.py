@@ -128,21 +128,39 @@ class Robot:
     def armed(self):
         return self.safety.armed
 
+    def _deliberate_duration(self, pose_name):
+        """Slow, deliberate pace for wake/sleep/shutdown pose moves.
+
+        On the first real run (2026-12-12) the shutdown fold swung the
+        base around briskly. Rising to alert and folding to rest should
+        read as deliberate, not snappy: ~40 deg/s on the largest joint
+        delta, at least 1.2 s, at most 4 s. Explicit home/rest commands
+        keep the normal motion speed.
+        """
+        targets = self.poses.get(pose_name, {})
+        largest = max(
+            (abs(float(a) - self.current_angles.get(n, 0.0))
+             for n, a in targets.items()),
+            default=0.0,
+        )
+        return max(1.2, min(4.0, largest / 40.0))
+
     def arm(self):
         """Wake: arm, then rise from REST to HOME (basic alert).
 
         The move to home IS the sign ARC is on (Caleb, 2026-12-12) -
-        it is ramped and synchronised like every other move.
+        ramped, synchronised, and deliberately paced.
         """
         self.safety.arm()
         print("ARC armed - rising to home (basic alert).")
-        self.home()
+        self.go_to_pose("home", duration=self._deliberate_duration("home"))
 
     def sleep(self):
         """Return to REST (folded, as parked), then disarm."""
         if self.armed:
             try:
-                self.rest()
+                self.go_to_pose(
+                    "rest", duration=self._deliberate_duration("rest"))
             except Exception as e:
                 print(f"Could not reach rest pose ({e}); disarming anyway.")
         self.disarm()
@@ -210,7 +228,7 @@ class Robot:
     def move_joint(self, name, angle, duration=None):
         self.move_all({name: angle}, duration=duration)
 
-    def go_to_pose(self, name):
+    def go_to_pose(self, name, duration=None):
         if name not in self.poses:
             print(f"Unknown pose: {name}")
             return False
@@ -219,7 +237,7 @@ class Robot:
             # Never let a pose change the grip on a held object.
             del targets["gripper"]
         print(f"Going to pose: {name}")
-        self.move_all(targets)
+        self.move_all(targets, duration=duration)
         return True
 
     def home(self):
@@ -334,7 +352,8 @@ class Robot:
         """Rest (if armed) then detach, as the GPT version did on quit."""
         if self.armed:
             try:
-                self.rest()
+                self.go_to_pose(
+                    "rest", duration=self._deliberate_duration("rest"))
             except Exception as e:
                 print(f"Could not reach rest pose ({e}); detaching anyway.")
             self._sleep(0.5)

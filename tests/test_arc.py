@@ -56,6 +56,20 @@ def test_robot_starts_disarmed_and_at_rest(robot):
     assert angles["elbow"] == -76
 
 
+def test_no_servo_pulses_until_wake(robot):
+    # First real run bug (2026-12-12): gpiozero AngularServo defaults to
+    # initial_angle=0 and pulses immediately, so the arm jumped to the
+    # 0 deg inverse-L on startup. Servos must start detached and silent;
+    # the first commanded angle comes from wake's ramp, starting at REST.
+    for joint in robot.joints.values():
+        assert joint.servo.detached is True
+        assert joint.servo.history == []
+    robot.arm()
+    shoulder_history = robot.joints["shoulder"].servo.history
+    assert shoulder_history[0] == pytest.approx(-64, abs=2)  # starts at rest
+    assert shoulder_history[-1] == -30  # ends at home
+
+
 def test_wake_rises_to_home_alert(robot):
     # Wake is the activation: arm + rise to HOME (basic alert).
     robot.arm()

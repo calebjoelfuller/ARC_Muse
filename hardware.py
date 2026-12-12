@@ -23,7 +23,9 @@ class MockServo:
         self.min_pw = min_pw
         self.max_pw = max_pw
         self._angle = None
-        self.detached = False
+        # Starts detached, like the real servo (initial_angle=None):
+        # no pulses until the first commanded angle.
+        self.detached = True
         # Every angle ever commanded, in order. Tests use this to prove
         # e.g. the gripper never went past an object's grasp angle.
         self.history = []
@@ -70,4 +72,10 @@ def create_servo(pin, min_pw=0.0005, max_pw=0.0025, sim=False):
         min_pulse_width=min_pw,
         max_pulse_width=max_pw,
         pin_factory=_pigpio_factory(),
+        # CRITICAL: gpiozero's default initial_angle is 0, which starts
+        # sending 1.5 ms pulses the moment the servo object is created -
+        # on the first real run (2026-12-12) the arm jumped to the 0 deg
+        # inverse-L on startup. None = detached, no pulses at all until
+        # the first commanded angle (wake's ramp, starting at REST).
+        initial_angle=None,
     )
