@@ -184,9 +184,13 @@ deterministic earcon grammar rather than speech:
 `personality off|work|alive|lively` selects the mode. Off suppresses
 routine feedback but not safety feedback. `focus` temporarily does the
 same during teaching or bench work; `relax` restores the selected mode.
-Alive/Lively currently use Work feedback while idle behaviour is being
-designed; Lively uses the brighter `happy` tune for completion. Speech
-remains a possible future speaker/amplifier upgrade.
+Alive currently uses Work feedback while idle behaviour is being
+designed. Lively uses R2-style prosody: the same event meanings, but
+with chirps, pitch bends, warbles, grumbles and yawns (`r2_*` tunes).
+Short joint/nudge commands acknowledge acceptance before motion in
+Lively mode and in voice mode; Work keyboard commands acknowledge
+completion only. Speech remains a possible future speaker/amplifier
+upgrade.
 
 ## Safety supervisor (`safety.py`)
 

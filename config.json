@@ -181,7 +181,7 @@
     "wrist_pitch_offset": 25
   },
   "personality": {
-    "_note": "Prototype 2026-12-14: off suppresses routine feedback, work uses deterministic earcons, alive/lively currently use Work feedback while idle behaviour is designed. Speech is a possible future speaker upgrade.",
+    "_note": "Prototype 2026-12-14: off suppresses routine feedback, work uses deterministic earcons, alive currently uses Work feedback, lively uses R2-style prosody while idle behaviour is designed. Speech is a possible future speaker upgrade.",
     "default_mode": "work"
   },
   "buzzer": {
@@ -365,6 +365,341 @@
         {
           "freq": 760,
           "ms": 90
+        }
+      ],
+      "r2_cancelled": [
+        {
+          "ms": 80,
+          "steps": 8,
+          "sweep": [
+            1047,
+            784
+          ]
+        },
+        {
+          "ms": 110,
+          "steps": 10,
+          "sweep": [
+            784,
+            587
+          ]
+        }
+      ],
+      "r2_confirm": [
+        {
+          "ms": 70,
+          "steps": 8,
+          "sweep": [
+            784,
+            1047
+          ]
+        },
+        {
+          "silence": 45
+        },
+        {
+          "ms": 70,
+          "steps": 8,
+          "sweep": [
+            1047,
+            784
+          ]
+        },
+        {
+          "silence": 45
+        },
+        {
+          "ms": 85,
+          "steps": 9,
+          "sweep": [
+            784,
+            1175
+          ]
+        }
+      ],
+      "r2_curious": [
+        {
+          "freq": 988,
+          "ms": 45
+        },
+        {
+          "silence": 45
+        },
+        {
+          "ms": 55,
+          "steps": 6,
+          "sweep": [
+            740,
+            988
+          ]
+        },
+        {
+          "silence": 70
+        },
+        {
+          "ms": 65,
+          "steps": 7,
+          "sweep": [
+            1175,
+            880
+          ]
+        }
+      ],
+      "r2_done": [
+        {
+          "ms": 45,
+          "steps": 6,
+          "sweep": [
+            784,
+            1047
+          ]
+        },
+        {
+          "ms": 45,
+          "steps": 6,
+          "sweep": [
+            1047,
+            1319
+          ]
+        },
+        {
+          "freq": 1568,
+          "ms": 70
+        },
+        {
+          "ms": 45,
+          "steps": 5,
+          "sweep": [
+            2093,
+            1760
+          ]
+        }
+      ],
+      "r2_fault": [
+        {
+          "freq": 330,
+          "ms": 55
+        },
+        {
+          "silence": 35
+        },
+        {
+          "freq": 330,
+          "ms": 55
+        },
+        {
+          "silence": 35
+        },
+        {
+          "freq": 440,
+          "ms": 55
+        },
+        {
+          "silence": 35
+        },
+        {
+          "freq": 330,
+          "ms": 110
+        }
+      ],
+      "r2_heard": [
+        {
+          "ms": 45,
+          "steps": 5,
+          "sweep": [
+            1319,
+            1568
+          ]
+        }
+      ],
+      "r2_holding": [
+        {
+          "freq": 1175,
+          "ms": 40
+        },
+        {
+          "silence": 90
+        },
+        {
+          "freq": 1175,
+          "ms": 40
+        },
+        {
+          "silence": 160
+        },
+        {
+          "ms": 55,
+          "steps": 6,
+          "sweep": [
+            1319,
+            1175
+          ]
+        }
+      ],
+      "r2_ready": [
+        {
+          "ms": 70,
+          "steps": 6,
+          "sweep": [
+            988,
+            1319
+          ]
+        }
+      ],
+      "r2_refused": [
+        {
+          "ms": 70,
+          "steps": 7,
+          "sweep": [
+            392,
+            330
+          ]
+        },
+        {
+          "silence": 30
+        },
+        {
+          "ms": 70,
+          "steps": 7,
+          "sweep": [
+            330,
+            262
+          ]
+        },
+        {
+          "silence": 30
+        },
+        {
+          "ms": 110,
+          "steps": 10,
+          "sweep": [
+            262,
+            196
+          ]
+        }
+      ],
+      "r2_sleep": [
+        {
+          "ms": 160,
+          "steps": 12,
+          "sweep": [
+            1047,
+            784
+          ]
+        },
+        {
+          "silence": 60
+        },
+        {
+          "ms": 220,
+          "steps": 14,
+          "sweep": [
+            659,
+            392
+          ]
+        },
+        {
+          "silence": 80
+        },
+        {
+          "ms": 120,
+          "steps": 10,
+          "sweep": [
+            330,
+            262
+          ]
+        }
+      ],
+      "r2_stopped": [
+        {
+          "ms": 90,
+          "steps": 9,
+          "sweep": [
+            1568,
+            784
+          ]
+        }
+      ],
+      "r2_understood": [
+        {
+          "ms": 45,
+          "steps": 8,
+          "sweep": [
+            880,
+            1320
+          ]
+        },
+        {
+          "silence": 25
+        },
+        {
+          "ms": 55,
+          "steps": 6,
+          "sweep": [
+            1568,
+            1319
+          ]
+        }
+      ],
+      "r2_unsure": [
+        {
+          "ms": 70,
+          "steps": 8,
+          "sweep": [
+            659,
+            880
+          ]
+        },
+        {
+          "silence": 35
+        },
+        {
+          "ms": 65,
+          "steps": 7,
+          "sweep": [
+            740,
+            587
+          ]
+        },
+        {
+          "silence": 35
+        },
+        {
+          "ms": 95,
+          "steps": 9,
+          "sweep": [
+            880,
+            1175
+          ]
+        }
+      ],
+      "r2_wake": [
+        {
+          "ms": 90,
+          "steps": 9,
+          "sweep": [
+            523,
+            1047
+          ]
+        },
+        {
+          "silence": 35
+        },
+        {
+          "freq": 1319,
+          "ms": 55
+        },
+        {
+          "freq": 1568,
+          "ms": 55
+        },
+        {
+          "ms": 90,
+          "steps": 9,
+          "sweep": [
+            2093,
+            1568
+          ]
         }
       ],
       "ready": [

@@ -10,7 +10,7 @@ Modes:
   off    no routine personality feedback; safety feedback still sounds
   work   deterministic acknowledgement/status earcons, no idle behaviour
   alive  Work feedback for now; idle behaviour is a later prototype
-  lively Work feedback with a brighter success sound; idle behaviour later
+  lively R2-style prosody: same meanings, chirps/warbles/grumbles/yawns
 
 Speech is deliberately not implemented here. If a speaker is added,
 selected events can gain a spoken backend without changing callers.
@@ -37,6 +37,23 @@ EVENT_TUNES = {
     "holding_reminder": "holding_reminder",
     "wake": "wake",
     "sleep": "rest",
+}
+
+# Lively keeps the semantic skeleton and changes only the delivery.
+LIVELY_EVENT_TUNES = {
+    "ready": "r2_ready",
+    "heard": "r2_heard",
+    "understood": "r2_understood",
+    "done": "r2_done",
+    "unsure": "r2_unsure",
+    "confirm": "r2_confirm",
+    "cancelled": "r2_cancelled",
+    "refused": "r2_refused",
+    "fault": "r2_fault",
+    "stopped": "r2_stopped",
+    "holding_reminder": "r2_holding",
+    "wake": "r2_wake",
+    "sleep": "r2_sleep",
 }
 
 
@@ -89,9 +106,10 @@ class Feedback:
             self.log.append((name, False))
             return False
 
-        tune = EVENT_TUNES[name]
-        if self.mode == "lively" and name == "done":
-            tune = "happy"
+        if self.mode == "lively":
+            tune = LIVELY_EVENT_TUNES[name]
+        else:
+            tune = EVENT_TUNES[name]
         played = self.sound.play(tune)
         dispatched = played is not False
         self.log.append((name, dispatched))

@@ -122,18 +122,29 @@ def go_named(ctx, name):
     return True
 
 
-def execute(ctx, cmd, nested=False):
+def execute(ctx, cmd, nested=False, source="keyboard"):
     """Run one command dict (from the CLI parser or the voice parser)."""
     robot, sound = ctx.robot, ctx.sound
     action = cmd.get("action")
     # Longer or consequential tasks acknowledge acceptance before motion.
-    # Short commands acknowledge completion only, to avoid beep fatigue.
+    # Short keyboard commands in Work mode acknowledge completion only,
+    # to avoid beep fatigue. Voice commands and Lively mode acknowledge
+    # acceptance too, so ARC feels responsive before it moves.
     understood_before = {
         "fetch", "return", "hold", "grasp", "release",
         "procedure", "sequence",
     }
+    short_motion = {
+        "move", "joints", "gripper_open", "nudge", "more", "less",
+        "home", "rest", "reset", "pose", "go_place",
+        "remember", "forget",
+    }
     try:
-        if not nested and action in understood_before:
+        if not nested and (
+                action in understood_before
+                or (action in short_motion and (
+                    source == "voice"
+                    or ctx.feedback.mode == "lively"))):
             feedback(ctx, "understood")
         if action == "wake":
             robot.arm()
@@ -481,7 +492,7 @@ def voice_loop(ctx):
                 continue
             if cmd.get("action") == "quit":
                 break
-            execute(ctx, cmd)
+            execute(ctx, cmd, source="voice")
             safety_feedback(ctx)
     except KeyboardInterrupt:
         print("\nVoice interrupted.")

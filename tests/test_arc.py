@@ -5,7 +5,7 @@ import copy
 import numpy as np
 import pytest
 
-from feedback import EVENT_TUNES, Feedback
+from feedback import EVENT_TUNES, LIVELY_EVENT_TUNES, Feedback
 from kinematics import Kinematics
 from main import Context, execute, parse_cli
 from robot import Robot
@@ -485,3 +485,54 @@ def test_execute_emits_semantic_feedback(config, robot, tmp_path):
     execute(ctx, {"action": "move", "joint": "shoulder", "angle": -25})
     execute(ctx, {"action": "stop"})
     assert buzzer.played == ["stopped"]
+
+
+
+def test_lively_feedback_uses_r2_tunes(config):
+    buzzer = ArcBuzzer(config, sim=True)
+    feedback = Feedback(buzzer, config)
+    feedback.set_mode("lively")
+    for event, tune in LIVELY_EVENT_TUNES.items():
+        assert tune in config["buzzer"]["tunes"], event
+        assert tune in buzzer.tunes, event
+        assert feedback.event(event) is True
+    assert buzzer.played == list(LIVELY_EVENT_TUNES.values())
+
+
+def test_actual_commands_acknowledge_in_lively_and_voice(config, robot,
+                                                         tmp_path):
+    from bench import BenchAssistant
+    from behaviors import NudgeMemory
+    from places import PlaceBook
+
+    places = PlaceBook(path=str(tmp_path / "places.json"))
+    buzzer = ArcBuzzer(config, sim=True)
+    ctx = Context(
+        robot,
+        Kinematics(config),
+        places,
+        BenchAssistant(robot, places),
+        NudgeMemory(),
+        buzzer,
+    )
+    execute(ctx, {"action": "wake"})
+    buzzer.played.clear()
+
+    # Work keyboard joint move: completion only.
+    execute(ctx, {"action": "move", "joint": "elbow", "angle": -30})
+    assert buzzer.played == ["done"]
+
+    # Work voice joint move: understood before motion, done after.
+    buzzer.played.clear()
+    execute(
+        ctx,
+        {"action": "move", "joint": "elbow", "angle": -25},
+        source="voice",
+    )
+    assert buzzer.played == ["understood", "done"]
+
+    # Lively keyboard joint move: R2 understood before, R2 done after.
+    execute(ctx, {"action": "personality", "mode": "lively"})
+    buzzer.played.clear()
+    execute(ctx, {"action": "move", "joint": "elbow", "angle": -30})
+    assert buzzer.played == ["r2_understood", "r2_done"]
