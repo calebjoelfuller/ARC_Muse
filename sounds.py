@@ -29,6 +29,54 @@ never be able to stop the arm working.
 import time
 
 DEFAULT_TUNES = {
+    # Work-mode earcon grammar (2026-12-14). Config tunes override
+    # these by name; missing names fall back to these defaults so an
+    # older config still gains the semantic feedback vocabulary.
+    "ready": [{"freq": 740, "ms": 45}],
+    "heard": [{"freq": 988, "ms": 35}],
+    "understood": [{"freq": 784, "ms": 45}, {"freq": 1047, "ms": 65}],
+    "done": [
+        {"freq": 1047, "ms": 40},
+        {"freq": 1319, "ms": 40},
+        {"freq": 1568, "ms": 75},
+    ],
+    "unsure": [
+        {"freq": 740, "ms": 55},
+        {"silence": 35},
+        {"freq": 587, "ms": 55},
+        {"silence": 35},
+        {"freq": 740, "ms": 85},
+    ],
+    "confirm": [
+        {"freq": 523, "ms": 70},
+        {"silence": 55},
+        {"freq": 784, "ms": 70},
+        {"silence": 55},
+        {"freq": 523, "ms": 90},
+    ],
+    "cancelled": [{"freq": 784, "ms": 55}, {"freq": 587, "ms": 90}],
+    "refused": [
+        {"freq": 440, "ms": 70},
+        {"silence": 35},
+        {"freq": 330, "ms": 115},
+    ],
+    "fault": [
+        {"freq": 330, "ms": 65},
+        {"silence": 45},
+        {"freq": 330, "ms": 65},
+        {"silence": 45},
+        {"freq": 330, "ms": 65},
+    ],
+    "stopped": [{"freq": 1175, "ms": 35}, {"freq": 784, "ms": 75}],
+    "holding_reminder": [
+        {"freq": 740, "ms": 45},
+        {"silence": 180},
+        {"freq": 740, "ms": 45},
+    ],
+    "wake": [
+        {"sweep": [523, 1047], "steps": 8, "ms": 240},
+        {"freq": 1319, "ms": 60},
+    ],
     "ack": [{"freq": 880, "ms": 40}, {"freq": 1320, "ms": 50}],
     "happy": [
         {"sweep": [500, 1500], "steps": 10, "ms": 160},
@@ -64,7 +112,10 @@ class ArcBuzzer:
         cfg = config.get("buzzer", {}) or {}
         self.pin = int(cfg.get("pin", 25))
         self.kind = cfg.get("type", "passive")
-        self.tunes = cfg.get("tunes") or DEFAULT_TUNES
+        self.sim = bool(sim)
+        self.tunes = dict(DEFAULT_TUNES)
+        self.tunes.update(cfg.get("tunes") or {})
+        self.played = []
         try:
             vol = float(cfg.get("volume", 0.35))
         except (TypeError, ValueError):
@@ -225,11 +276,20 @@ class ArcBuzzer:
             self._tone(f, dt)
 
     def play(self, name):
-        """Play a named tune from config (or built-in defaults)."""
+        """Play a named tune from config (or built-in defaults).
+
+        Returns True when the tune exists and was dispatched. In
+        simulation, or when the buzzer is unavailable/muted, the tune
+        is recorded in ``played`` without sleeping through its notes;
+        tests can therefore assert feedback without real delays.
+        """
         notes = self.tunes.get(name)
         if not notes:
             print(f"Unknown tune: {name}")
-            return
+            return False
+        self.played.append(name)
+        if self.sim or not self.enabled or self.muted or self.volume <= 0:
+            return True
         for note in notes:
             if "silence" in note:
                 time.sleep(max(0.0, float(note["silence"]) / 1000.0))
@@ -241,6 +301,7 @@ class ArcBuzzer:
             elif "freq" in note:
                 self._tone(float(note["freq"]),
                            float(note.get("ms", 50)) / 1000.0)
+        return True
 
     def ack(self):
         self.play("ack")

@@ -180,6 +180,10 @@
     "upper_arm": 105,
     "wrist_pitch_offset": 25
   },
+  "personality": {
+    "_note": "Prototype 2026-12-14: off suppresses routine feedback, work uses deterministic earcons, alive/lively currently use Work feedback while idle behaviour is designed. Speech is a possible future speaker upgrade.",
+    "default_mode": "work"
+  },
   "buzzer": {
     "enabled": true,
     "pin": 25,
@@ -194,10 +198,40 @@
           "ms": 50
         }
       ],
+      "cancelled": [
+        {
+          "freq": 784,
+          "ms": 55
+        },
+        {
+          "freq": 587,
+          "ms": 90
+        }
+      ],
       "chirp": [
         {
           "freq": 980,
           "ms": 35
+        }
+      ],
+      "confirm": [
+        {
+          "freq": 523,
+          "ms": 70
+        },
+        {
+          "silence": 55
+        },
+        {
+          "freq": 784,
+          "ms": 70
+        },
+        {
+          "silence": 55
+        },
+        {
+          "freq": 523,
+          "ms": 90
         }
       ],
       "curious": [
@@ -227,6 +261,40 @@
           "ms": 200
         }
       ],
+      "done": [
+        {
+          "freq": 1047,
+          "ms": 40
+        },
+        {
+          "freq": 1319,
+          "ms": 40
+        },
+        {
+          "freq": 1568,
+          "ms": 75
+        }
+      ],
+      "fault": [
+        {
+          "freq": 330,
+          "ms": 65
+        },
+        {
+          "silence": 45
+        },
+        {
+          "freq": 330,
+          "ms": 65
+        },
+        {
+          "silence": 45
+        },
+        {
+          "freq": 330,
+          "ms": 65
+        }
+      ],
       "happy": [
         {
           "ms": 160,
@@ -239,6 +307,25 @@
         {
           "freq": 1700,
           "ms": 50
+        }
+      ],
+      "heard": [
+        {
+          "freq": 988,
+          "ms": 35
+        }
+      ],
+      "holding_reminder": [
+        {
+          "freq": 740,
+          "ms": 45
+        },
+        {
+          "silence": 180
+        },
+        {
+          "freq": 740,
+          "ms": 45
         }
       ],
       "hmm": [
@@ -280,6 +367,25 @@
           "ms": 90
         }
       ],
+      "ready": [
+        {
+          "freq": 740,
+          "ms": 45
+        }
+      ],
+      "refused": [
+        {
+          "freq": 440,
+          "ms": 70
+        },
+        {
+          "silence": 35
+        },
+        {
+          "freq": 330,
+          "ms": 115
+        }
+      ],
       "rest": [
         {
           "ms": 180,
@@ -298,6 +404,60 @@
             800,
             220
           ]
+        }
+      ],
+      "stopped": [
+        {
+          "freq": 1175,
+          "ms": 35
+        },
+        {
+          "freq": 784,
+          "ms": 75
+        }
+      ],
+      "understood": [
+        {
+          "freq": 784,
+          "ms": 45
+        },
+        {
+          "freq": 1047,
+          "ms": 65
+        }
+      ],
+      "unsure": [
+        {
+          "freq": 740,
+          "ms": 55
+        },
+        {
+          "silence": 35
+        },
+        {
+          "freq": 587,
+          "ms": 55
+        },
+        {
+          "silence": 35
+        },
+        {
+          "freq": 740,
+          "ms": 85
+        }
+      ],
+      "wake": [
+        {
+          "ms": 240,
+          "steps": 8,
+          "sweep": [
+            523,
+            1047
+          ]
+        },
+        {
+          "freq": 1319,
+          "ms": 60
         }
       ],
       "warn": [

@@ -25,7 +25,9 @@ Commands:
   hold                  bench assistant: hold carried object at handover
   sequence <name>       wave / nod / yes / shake / ...
   procedure <name>      take / give / ...
-  beep [tune]           ack / happy / sad / warn / rest / ...
+  beep [tune]           ready / heard / understood / done / unsure / ...
+  personality <mode>    off / work / alive / lively (bare = report)
+  focus / relax         suppress / restore routine personality feedback
   sound on|off          buzzer on/off (mute keeps the volume setting)
   volume [0..1|up|down|quiet|normal|loud|off]   buzzer volume (bare = report)
   status                joint angles + grip xyz (kinematics)
@@ -40,9 +42,10 @@ from time import sleep
 
 from behaviors import NudgeMemory, play_procedure, play_sequence
 from bench import BenchAssistant
+from feedback import Feedback
 from kinematics import Kinematics
 from places import PlaceBook
-from robot import Robot
+from robot import DisarmedError, Robot
 from sounds import ArcBuzzer
 from voice_parser import parse_command
 
@@ -72,13 +75,22 @@ CARTESIAN = {
 class Context:
     """Everything execute() needs, in one bag (ARC_Grok passed 8 args)."""
 
-    def __init__(self, robot, kin, places, bench, memory, sound):
+    def __init__(self, robot, kin, places, bench, memory, sound,
+                 feedback=None):
         self.robot = robot
         self.kin = kin
         self.places = places
         self.bench = bench
         self.memory = memory
         self.sound = sound
+        self.feedback = feedback or Feedback(sound, robot.config)
+
+
+def feedback(ctx, event, force=False):
+    """Emit a semantic feedback event through the personality layer."""
+    if ctx.feedback is not None:
+        return ctx.feedback.event(event, force=force)
+    return False
 
 
 def apply_nudge(ctx, dx, dy, dz, remember=True):
@@ -94,8 +106,7 @@ def apply_nudge(ctx, dx, dy, dz, remember=True):
         f"reached x={reached[0]:.1f} y={reached[1]:.1f} z={reached[2]:.1f}  "
         f"err {error:.1f} mm{extra}"
     )
-    if ctx.sound:
-        ctx.sound.warn() if clamped else ctx.sound.ack()
+    feedback(ctx, "refused" if clamped else "done")
 
 
 def go_named(ctx, name):
@@ -111,170 +122,177 @@ def go_named(ctx, name):
     return True
 
 
-def execute(ctx, cmd):
+def execute(ctx, cmd, nested=False):
     """Run one command dict (from the CLI parser or the voice parser)."""
     robot, sound = ctx.robot, ctx.sound
     action = cmd.get("action")
+    # Longer or consequential tasks acknowledge acceptance before motion.
+    # Short commands acknowledge completion only, to avoid beep fatigue.
+    understood_before = {
+        "fetch", "return", "hold", "grasp", "release",
+        "procedure", "sequence",
+    }
     try:
+        if not nested and action in understood_before:
+            feedback(ctx, "understood")
         if action == "wake":
             robot.arm()
-            if sound:
-                sound.ack()
+            feedback(ctx, "wake")
         elif action == "sleep":
             robot.sleep()
-            if sound:
-                sound.rest()
+            feedback(ctx, "sleep")
         elif action == "quit":
             pass  # handled by the loops (they must break)
         elif action == "stop":
             print("Holding position. (Grip timeout still applies.)")
-            if sound:
-                sound.ack()
+            feedback(ctx, "stopped")
         elif action == "home":
-            robot.home()
+            feedback(ctx, "done" if robot.home() else "refused")
         elif action == "rest":
-            robot.rest()
+            feedback(ctx, "done" if robot.rest() else "refused")
         elif action == "reset":
-            robot.go_to_pose(robot.config.get("default_pose", "home"))
+            ok = robot.go_to_pose(robot.config.get("default_pose", "home"))
+            feedback(ctx, "done" if ok else "refused")
         elif action == "pose":
-            robot.go_to_pose(cmd["name"])
+            ok = robot.go_to_pose(cmd["name"])
+            feedback(ctx, "done" if ok else "refused")
         elif action == "go_place":
-            if not go_named(ctx, cmd["name"]):
-                if sound:
-                    sound.sad()
-            elif sound:
-                sound.ack()
+            feedback(ctx, "done" if go_named(ctx, cmd["name"]) else "refused")
         elif action == "remember":
             xyz = ctx.kin.forward(robot.get_current_angles(), "grip")
-            if ctx.places.remember(cmd["name"], robot.get_current_angles(),
-                                   xyz) and sound:
-                sound.ack()
+            ok = ctx.places.remember(
+                cmd["name"], robot.get_current_angles(), xyz)
+            feedback(ctx, "done" if ok else "refused")
         elif action == "forget":
-            if not ctx.places.forget(cmd["name"]):
-                if sound:
-                    sound.sad()
-            elif sound:
-                sound.ack()
+            ok = ctx.places.forget(cmd["name"])
+            feedback(ctx, "done" if ok else "refused")
         elif action == "list_places":
             print(ctx.places.format_list())
+            feedback(ctx, "understood")
         elif action == "move":
             robot.move_joint(cmd["joint"], cmd["angle"])
-            if sound:
-                sound.ack()
+            if not nested:
+                feedback(ctx, "done")
         elif action == "joints":
             robot.move_all(cmd.get("angles") or {})
+            if not nested:
+                feedback(ctx, "done")
         elif action == "gripper_open":
             robot.open_gripper()
-            if sound:
-                sound.ack()
+            if not nested:
+                feedback(ctx, "done")
         elif action == "grasp":
             robot.grasp(cmd["object"])
-            if sound:
-                sound.ack()
+            if not nested:
+                feedback(ctx, "done")
         elif action == "grasp_unspecified":
             print("Grasp what? There is no hard 'close' any more - "
                   "say e.g. 'grasp pen'. Objects: "
                   + ", ".join(sorted(robot.config.get("objects", {}))))
-            if sound:
-                sound.sad()
+            feedback(ctx, "unsure")
         elif action == "release":
             if ctx.bench.current_object is not None:
                 ctx.bench.release()
             else:
                 robot.release()
-            if sound:
-                sound.ack()
+            if not nested:
+                feedback(ctx, "done")
         elif action == "fetch":
-            if ctx.bench.fetch(cmd["object"]):
-                if sound:
-                    sound.happy()
-            elif sound:
-                sound.sad()
+            ok = ctx.bench.fetch(cmd["object"])
+            feedback(ctx, "done" if ok else "refused")
         elif action == "return":
-            if ctx.bench.return_item():
-                if sound:
-                    sound.ack()
-            elif sound:
-                sound.sad()
+            ok = ctx.bench.return_item()
+            feedback(ctx, "done" if ok else "refused")
         elif action == "hold":
-            if ctx.bench.hold():
-                if sound:
-                    sound.ack()
-            elif sound:
-                sound.sad()
+            ok = ctx.bench.hold()
+            feedback(ctx, "done" if ok else "refused")
         elif action == "nudge":
             apply_nudge(ctx, cmd["dx"], cmd["dy"], cmd["dz"])
         elif action == "more":
             delta = ctx.memory.more()
             if delta is None:
                 print("Nothing to do more of. Nudge first, e.g. 'down a bit'.")
-                if sound:
-                    sound.sad()
+                feedback(ctx, "refused")
                 return
             apply_nudge(ctx, *delta, remember=False)
         elif action == "less":
             delta = ctx.memory.less()
             if delta is None:
                 print("Nothing to reduce. Nudge first.")
-                if sound:
-                    sound.sad()
+                feedback(ctx, "refused")
                 return
             apply_nudge(ctx, *delta, remember=False)
         elif action == "sequence":
-            if play_sequence(robot, cmd["name"]):
-                if sound:
-                    sound.happy()
-            elif sound:
-                sound.sad()
+            ok = play_sequence(robot, cmd["name"])
+            feedback(ctx, "done" if ok else "refused")
         elif action == "procedure":
             def dispatch(step_cmd):
-                execute(ctx, step_cmd)
+                execute(ctx, step_cmd, nested=True)
 
-            if not play_procedure(robot, cmd["name"], dispatch):
-                if sound:
-                    sound.sad()
+            ok = play_procedure(robot, cmd["name"], dispatch)
+            feedback(ctx, "done" if ok else "refused")
         elif action == "beep":
             if sound:
-                sound.play(cmd.get("tune", "happy"))
+                # Explicit beep requests bypass personality Off/Focus.
+                sound.play(cmd.get("tune", "done"))
             else:
                 print("No buzzer")
+        elif action == "personality":
+            mode = cmd.get("mode")
+            if mode:
+                ctx.feedback.set_mode(mode)
+            print(ctx.feedback.report())
+            if mode and mode != "off":
+                feedback(ctx, "done")
+        elif action == "focus":
+            ctx.feedback.set_focus(cmd.get("on", True))
+            print(ctx.feedback.report())
+            if not cmd.get("on", True):
+                feedback(ctx, "understood")
         elif action == "sound":
             if not sound:
                 print("No buzzer")
             else:
                 sound.set_muted(not cmd.get("on", True))
                 if cmd.get("on", True):
-                    sound.ack()
+                    feedback(ctx, "understood", force=True)
         elif action == "volume":
             if not sound:
                 print("No buzzer")
             elif "delta" in cmd:
                 sound.nudge_volume(float(cmd["delta"]))
-                sound.ack()
+                feedback(ctx, "understood", force=True)
             elif "level" in cmd:
                 level = cmd["level"]
                 try:
                     sound.set_volume(float(level))
-                    sound.ack()
+                    feedback(ctx, "understood", force=True)
                 except (TypeError, ValueError):
                     if sound.volume_word(level) is not None:
-                        sound.ack()
+                        feedback(ctx, "understood", force=True)
+                    else:
+                        feedback(ctx, "unsure", force=True)
             else:
                 sound._report()
         elif action == "status":
             print(robot.status())
             print(ctx.kin.format_xyz(robot.get_current_angles()))
+            print(ctx.feedback.report())
+            feedback(ctx, "understood")
         else:
             print(f"Unknown action: {action}")
-            if sound:
-                sound.sad()
-    except Exception as e:
-        # Safe-limit violations, disarmed motion, bad objects: report,
-        # beep sad, keep the CLI alive. The arm has not moved (or has
-        # moved only as far as the failing command safely allowed).
+            feedback(ctx, "unsure")
+    except (DisarmedError, ValueError) as e:
+        # Understood, but refused by a safety limit, disarmed state or
+        # invalid value. Keep the CLI alive.
         print(f"Error: {e}")
-        if sound:
-            sound.sad()
+        feedback(ctx, "refused")
+    except Exception as e:
+        # Execution fault: report, signal fault, keep the CLI alive.
+        # The arm has not moved (or has moved only as far as the
+        # failing command safely allowed).
+        print(f"Error: {e}")
+        feedback(ctx, "fault")
 
 
 def parse_cli(raw, ctx):
@@ -311,8 +329,19 @@ def parse_cli(raw, ctx):
         print(f"parse({text!r}) -> {result}")
         return None
     if cmd == "beep":
-        tune = parts[1] if len(parts) > 1 else "happy"
+        tune = parts[1] if len(parts) > 1 else "done"
         return {"action": "beep", "tune": tune}
+    if cmd == "personality":
+        if len(parts) == 1:
+            return {"action": "personality"}
+        if parts[1] in ("off", "work", "alive", "lively"):
+            return {"action": "personality", "mode": parts[1]}
+        print("Usage: personality [off|work|alive|lively]")
+        return None
+    if cmd == "focus":
+        return {"action": "focus", "on": True}
+    if cmd == "relax":
+        return {"action": "focus", "on": False}
     if cmd == "sound" and len(parts) > 1 and parts[1] in ("on", "off"):
         return {"action": "sound", "on": parts[1] == "on"}
     if cmd in ("mute", "unmute"):
@@ -395,6 +424,18 @@ def parse_cli(raw, ctx):
 HELP = __doc__.split("Commands:", 1)[1].split('"""', 1)[0]
 
 
+def safety_feedback(ctx):
+    """Run one safety pass and translate its verdict into an earcon."""
+    verdict = ctx.robot.check_safety()
+    if verdict == "warn":
+        print("[safety] warn")
+        feedback(ctx, "holding_reminder")
+    elif verdict in ("ease_off", "current_backoff"):
+        print(f"[safety] {verdict}")
+        feedback(ctx, "fault")
+    return verdict
+
+
 def keyboard_loop(ctx):
     print("\nARC_Muse control. ARC is DISARMED - type 'wake' to arm it.")
     print("Commands:" + HELP)
@@ -414,11 +455,7 @@ def keyboard_loop(ctx):
                 break
             execute(ctx, cmd)
         # One safety pass after every command: grip timeout / current.
-        verdict = ctx.robot.check_safety()
-        if verdict in ("warn", "ease_off", "current_backoff"):
-            print(f"[safety] {verdict}")
-            if ctx.sound:
-                ctx.sound.warn()
+        safety_feedback(ctx)
 
 
 def voice_loop(ctx):
@@ -428,23 +465,24 @@ def voice_loop(ctx):
     except Exception as e:
         print(f"Voice unavailable: {e}")
         return
-    print("Voice mode. Say a command ('quit' to rest and exit voice).")
+    print("Voice mode. Say a command ('quit' exits voice mode).")
+    feedback(ctx, "ready")
     try:
         while True:
             text = voice.listen_once()
             if not text:
                 continue
+            feedback(ctx, "heard")
             cmd = parse_command(
                 text, bit_mm=voice.bit_mm, place_words=voice.place_words,
                 procedures=voice.procedures, objects=voice.objects)
             if cmd is None:
-                if ctx.sound:
-                    ctx.sound.sad()
+                feedback(ctx, "unsure")
                 continue
             if cmd.get("action") == "quit":
                 break
             execute(ctx, cmd)
-            ctx.robot.check_safety()
+            safety_feedback(ctx)
     except KeyboardInterrupt:
         print("\nVoice interrupted.")
     finally:
@@ -477,6 +515,7 @@ def main(argv=None):
     print("=" * 54)
     print(robot.status())
     print(kin.format_xyz(robot.get_current_angles()))
+    print(ctx.feedback.report())
     print("\nSoftware assumes the arm is physically at REST (folded, as parked).")
     print("If it isn't, move it there by hand (power off) before waking.")
     print("Wake arms it and rises to HOME (basic alert).")

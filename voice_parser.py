@@ -78,6 +78,9 @@ def _base_phrases(objects=()):
         "stop", "freeze",
         "reset", "default",
         "places",
+        "personality off", "personality work",
+        "personality alive", "personality lively",
+        "focus", "relax",
     ] + list(SEQUENCE_NAMES)
 
     for obj in objects:
@@ -222,6 +225,17 @@ def parse_command(text, bit_mm=DEFAULT_BIT_MM, place_words=(),
 
     if any(w in words for w in ["stop", "freeze"]):
         return {"action": "stop"}
+
+    if words[:1] == ["personality"] and len(words) > 1:
+        if words[1] in ("off", "work", "alive", "lively"):
+            return {"action": "personality", "mode": words[1]}
+        return None
+
+    if words == ["focus"]:
+        return {"action": "focus", "on": True}
+
+    if words == ["relax"]:
+        return {"action": "focus", "on": False}
 
     # Bench assistant: fetch / grasp a named object.
     if words and words[0] in ("fetch", "get"):

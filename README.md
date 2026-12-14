@@ -154,7 +154,9 @@ return                bench assistant: handover -> tray slot
 hold                  bench assistant: hold carried object at handover
 sequence <name>       wave / nod / yes / shake / confused / point / drop
 procedure <name>      take / give
-beep [tune]           ack / happy / sad / warn / rest / ...
+beep [tune]           ready / heard / understood / done / unsure / ...
+personality <mode>    off / work / alive / lively (bare = report)
+focus / relax         suppress / restore routine personality feedback
 sound on|off          buzzer on/off (mute keeps the volume setting)
 volume [0..1|up|down|quiet|normal|loud|off]   buzzer volume (bare = report)
 status                joint angles + grip xyz from kinematics
@@ -162,6 +164,29 @@ parse <text>          test the voice parser on a phrase (no motion)
 voice                 voice mode (optional deps required)
 quit                  rest (if armed), detach, exit
 ```
+
+## Personality feedback (`feedback.py`, `sounds.py`)
+
+ARC's current voice is a passive piezo buzzer, so Work mode uses a
+deterministic earcon grammar rather than speech:
+
+- `ready` / `heard`: listening / speech captured
+- `understood`: command accepted
+- `done`: task completed
+- `unsure`: not understood or clarification needed
+- `confirm` / `cancelled`: consequential command awaiting yes/no, or declined
+- `refused`: understood, but ARC will not or cannot do it
+- `fault`: ARC tried and execution/safety intervention failed the task
+- `stopped`: stop received and position held
+- `holding_reminder`: grip timeout warning
+- `wake` / `sleep`: major state transitions
+
+`personality off|work|alive|lively` selects the mode. Off suppresses
+routine feedback but not safety feedback. `focus` temporarily does the
+same during teaching or bench work; `relax` restores the selected mode.
+Alive/Lively currently use Work feedback while idle behaviour is being
+designed; Lively uses the brighter `happy` tune for completion. Speech
+remains a possible future speaker/amplifier upgrade.
 
 ## Safety supervisor (`safety.py`)
 
@@ -210,7 +235,8 @@ places.py          Teachable named places (places.json, gitignored)
 bench.py           Bench assistant: fetch / return / hold / release
 voice_parser.py    Pure text -> command parser (no audio deps, tested)
 voice_control.py   Optional Vosk/PyAudio mic loop (lazy imports)
-sounds.py          Buzzer tunes (simplified from Grok's wave engine)
+feedback.py        Personality modes + semantic feedback events
+sounds.py          Piezo buzzer earcons (Grok pulse-density wave engine)
 config.json        All hardware truth: GPIO, limits, geometry, objects, safety
 tests/             pytest suite (simulation mode)
 ```

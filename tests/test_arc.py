@@ -5,7 +5,9 @@ import copy
 import numpy as np
 import pytest
 
+from feedback import EVENT_TUNES, Feedback
 from kinematics import Kinematics
+from main import Context, execute, parse_cli
 from robot import Robot
 from safety import DisarmedError
 from sounds import ArcBuzzer
@@ -382,3 +384,104 @@ def test_voice_volume_and_sound_commands(config):
     assert _parse("sound off", config) == {"action": "sound", "on": False}
     assert _parse("sound on", config) == {"action": "sound", "on": True}
     assert _parse("mute", config) == {"action": "sound", "on": False}
+
+
+# -- Work-mode sound grammar / personality prototype ---------------------------
+
+
+def test_feedback_tunes_exist_in_config_and_defaults(config):
+    buzzer = ArcBuzzer(config, sim=True)
+    for event, tune in EVENT_TUNES.items():
+        assert tune in config["buzzer"]["tunes"], event
+        assert tune in buzzer.tunes, event
+    assert config["personality"]["default_mode"] == "work"
+
+
+def test_feedback_off_suppresses_routine_but_not_safety(config):
+    buzzer = ArcBuzzer(config, sim=True)
+    feedback = Feedback(buzzer, config)
+    assert feedback.mode == "work"
+    assert feedback.event("understood") is True
+    feedback.set_mode("off")
+    assert feedback.event("done") is False
+    assert feedback.event("fault") is True
+    assert feedback.event("holding_reminder") is True
+    assert buzzer.played == ["understood", "fault", "holding_reminder"]
+
+
+def test_feedback_focus_suppresses_routine_until_relax(config):
+    buzzer = ArcBuzzer(config, sim=True)
+    feedback = Feedback(buzzer, config)
+    feedback.set_focus(True)
+    assert feedback.effective_mode == "off"
+    assert feedback.event("heard") is False
+    assert feedback.event("stopped") is True
+    feedback.set_focus(False)
+    assert feedback.event("heard") is True
+    assert buzzer.played == ["stopped", "heard"]
+
+
+def test_personality_voice_and_cli_commands(config, robot, tmp_path):
+    assert _parse("personality work", config) == {
+        "action": "personality", "mode": "work"}
+    assert _parse("personality off", config) == {
+        "action": "personality", "mode": "off"}
+    assert _parse("focus", config) == {"action": "focus", "on": True}
+    assert _parse("relax", config) == {"action": "focus", "on": False}
+
+    from bench import BenchAssistant
+    from behaviors import NudgeMemory
+    from places import PlaceBook
+
+    places = PlaceBook(path=str(tmp_path / "places.json"))
+    ctx = Context(
+        robot,
+        Kinematics(config),
+        places,
+        BenchAssistant(robot, places),
+        NudgeMemory(),
+        ArcBuzzer(config, sim=True),
+    )
+    assert parse_cli("personality lively", ctx) == {
+        "action": "personality", "mode": "lively"}
+    assert parse_cli("personality", ctx) == {"action": "personality"}
+    assert parse_cli("focus", ctx) == {"action": "focus", "on": True}
+    assert parse_cli("relax", ctx) == {"action": "focus", "on": False}
+
+
+def test_execute_emits_semantic_feedback(config, robot, tmp_path):
+    from bench import BenchAssistant
+    from behaviors import NudgeMemory
+    from places import PlaceBook
+
+    places = PlaceBook(path=str(tmp_path / "places.json"))
+    buzzer = ArcBuzzer(config, sim=True)
+    ctx = Context(
+        robot,
+        Kinematics(config),
+        places,
+        BenchAssistant(robot, places),
+        NudgeMemory(),
+        buzzer,
+    )
+
+    # Fetch is understood first, then refused while uncalibrated.
+    execute(ctx, {"action": "fetch", "object": "screwdriver"})
+    assert buzzer.played == ["understood", "refused"]
+
+    # Wake has its own state-transition earcon.
+    buzzer.played.clear()
+    execute(ctx, {"action": "wake"})
+    assert buzzer.played == ["wake"]
+
+    # Short successful commands acknowledge completion only.
+    buzzer.played.clear()
+    execute(ctx, {"action": "move", "joint": "shoulder", "angle": -30})
+    assert buzzer.played == ["done"]
+
+    # Personality Off suppresses routine done, but not stopped/fault.
+    execute(ctx, {"action": "personality", "mode": "off"})
+    buzzer.played.clear()
+    execute(ctx, {"action": "move", "joint": "shoulder", "angle": -25})
+    execute(ctx, {"action": "stop"})
+    assert buzzer.played == ["stopped"]
