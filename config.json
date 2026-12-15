@@ -102,6 +102,12 @@
       "grasp_angle": -10,
       "note": "TO CALIBRATE: placeholder. Record contact angle for the actual screwdriver handle, then set grasp_angle = contact + small squeeze, and calibrated=true.",
       "slot": "slot_a"
+    },
+    "shochu_bottle": {
+      "calibrated": true,
+      "grasp_angle": -40,
+      "note": "Standard 220 ml plastic shochu bottle grips tightly at -40 deg (Caleb, 2026-12-15). Held 20-30 min at -40 with no heat/noise; at -30 it audibly fights and heats rapidly, and -5/0 on a pressurised bottle stalls hard. Do NOT close past about -38 on it. Future goal: take bottles from Caleb and dump them in a garbage bag.",
+      "slot": null
     }
   },
   "bench": {
@@ -181,8 +187,18 @@
     "wrist_pitch_offset": 25
   },
   "personality": {
-    "_note": "Prototype 2026-12-14: off suppresses routine feedback, work uses deterministic earcons, alive currently uses Work feedback, lively uses R2-style prosody while idle behaviour is designed. Speech is a possible future speaker upgrade.",
-    "default_mode": "work"
+    "_note": "Prototype 2026-12-15: off suppresses routine feedback, work is silent/still except acknowledgement, alive uses Work feedback, lively uses R2-style prosody plus guarded idle signs of life. Speech is a possible future speaker upgrade.",
+    "default_mode": "work",
+    "idle": {
+      "_note": "Lively only, armed, empty-handed, near HOME, not focus. Stage 1 glance, stage 2 curious, stage 3 bored question; always restores the parked pose.",
+      "bored_after_s": 1800,
+      "bored_repeat_s": 1800,
+      "check_interval_s": 5,
+      "curious_after_s": 900,
+      "enabled": true,
+      "first_after_s": 300,
+      "home_tolerance_deg": 8
+    }
   },
   "buzzer": {
     "enabled": true,

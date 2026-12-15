@@ -27,6 +27,7 @@ Commands:
   procedure <name>      take / give / ...
   beep [tune]           ready / heard / understood / done / unsure / ...
   personality <mode>    off / work / alive / lively (bare = report)
+  idle [test|bored]     lively idle report / force a test behaviour
   focus / relax         suppress / restore routine personality feedback
   sound on|off          buzzer on/off (mute keeps the volume setting)
   volume [0..1|up|down|quiet|normal|loud|off]   buzzer volume (bare = report)
@@ -38,11 +39,13 @@ Commands:
 
 import argparse
 import sys
+import threading
 from time import sleep
 
 from behaviors import NudgeMemory, play_procedure, play_sequence
 from bench import BenchAssistant
 from feedback import Feedback
+from idle import IdlePersonality
 from kinematics import Kinematics
 from places import PlaceBook
 from robot import DisarmedError, Robot
@@ -76,7 +79,7 @@ class Context:
     """Everything execute() needs, in one bag (ARC_Grok passed 8 args)."""
 
     def __init__(self, robot, kin, places, bench, memory, sound,
-                 feedback=None):
+                 feedback=None, idle=None):
         self.robot = robot
         self.kin = kin
         self.places = places
@@ -84,6 +87,11 @@ class Context:
         self.memory = memory
         self.sound = sound
         self.feedback = feedback or Feedback(sound, robot.config)
+        self.idle = idle or IdlePersonality(
+            robot, self.feedback, robot.config)
+        # Commands and idle personality share one lock: personality
+        # never moves the arm while a command is executing.
+        self.lock = threading.RLock()
 
 
 def feedback(ctx, event, force=False):
@@ -260,6 +268,20 @@ def execute(ctx, cmd, nested=False, source="keyboard"):
             print(ctx.feedback.report())
             if not cmd.get("on", True):
                 feedback(ctx, "understood")
+        elif action == "idle":
+            stage = cmd.get("stage")
+            if stage:
+                if ctx.idle.perform(stage, force=True):
+                    print(ctx.idle.report())
+                else:
+                    print("Idle behaviour inhibited: needs personality "
+                          "lively, armed, empty-handed, near HOME, "
+                          "and not focus.")
+                    print(ctx.idle.report())
+                    feedback(ctx, "refused")
+            else:
+                print(ctx.idle.report())
+                feedback(ctx, "understood")
         elif action == "sound":
             if not sound:
                 print("No buzzer")
@@ -289,6 +311,7 @@ def execute(ctx, cmd, nested=False, source="keyboard"):
             print(robot.status())
             print(ctx.kin.format_xyz(robot.get_current_angles()))
             print(ctx.feedback.report())
+            print(ctx.idle.report())
             feedback(ctx, "understood")
         else:
             print(f"Unknown action: {action}")
@@ -353,6 +376,17 @@ def parse_cli(raw, ctx):
         return {"action": "focus", "on": True}
     if cmd == "relax":
         return {"action": "focus", "on": False}
+    if cmd == "idle":
+        if len(parts) == 1:
+            return {"action": "idle"}
+        if parts[1] == "test":
+            return {"action": "idle", "stage": 1}
+        if parts[1] == "curious":
+            return {"action": "idle", "stage": 2}
+        if parts[1] == "bored":
+            return {"action": "idle", "stage": 3}
+        print("Usage: idle [test|curious|bored]")
+        return None
     if cmd == "sound" and len(parts) > 1 and parts[1] in ("on", "off"):
         return {"action": "sound", "on": parts[1] == "on"}
     if cmd in ("mute", "unmute"):
@@ -457,16 +491,19 @@ def keyboard_loop(ctx):
             raw = "quit"
         if not raw:
             continue
+        ctx.idle.note_activity()
         if raw == "voice":
             voice_loop(ctx)
             continue
         cmd = parse_cli(raw, ctx)
-        if cmd is not None:
-            if cmd.get("action") == "quit":
-                break
-            execute(ctx, cmd)
-        # One safety pass after every command: grip timeout / current.
-        safety_feedback(ctx)
+        with ctx.lock:
+            if cmd is not None:
+                if cmd.get("action") == "quit":
+                    break
+                execute(ctx, cmd)
+            # One safety pass after every command: grip timeout/current.
+            safety_feedback(ctx)
+            ctx.idle.note_activity()
 
 
 def voice_loop(ctx):
@@ -483,6 +520,7 @@ def voice_loop(ctx):
             text = voice.listen_once()
             if not text:
                 continue
+            ctx.idle.note_activity()
             feedback(ctx, "heard")
             cmd = parse_command(
                 text, bit_mm=voice.bit_mm, place_words=voice.place_words,
@@ -492,8 +530,10 @@ def voice_loop(ctx):
                 continue
             if cmd.get("action") == "quit":
                 break
-            execute(ctx, cmd, source="voice")
-            safety_feedback(ctx)
+            with ctx.lock:
+                execute(ctx, cmd, source="voice")
+                safety_feedback(ctx)
+                ctx.idle.note_activity()
     except KeyboardInterrupt:
         print("\nVoice interrupted.")
     finally:
@@ -527,19 +567,23 @@ def main(argv=None):
     print(robot.status())
     print(kin.format_xyz(robot.get_current_angles()))
     print(ctx.feedback.report())
+    print(ctx.idle.report())
     print("\nSoftware assumes the arm is physically at REST (folded, as parked).")
     print("If it isn't, move it there by hand (power off) before waking.")
     print("Wake arms it and rises to HOME (basic alert).")
 
+    ctx.idle.start(lock=ctx.lock)
     try:
         keyboard_loop(ctx)
     except KeyboardInterrupt:
         print("\nInterrupted.")
     finally:
+        ctx.idle.stop()
         # Quit path: rest (only if armed - shutdown handles that),
         # then detach, as the GPT version did.
-        robot.shutdown()
-        sound.close()
+        with ctx.lock:
+            robot.shutdown()
+            sound.close()
     return 0
 
 

@@ -9,8 +9,8 @@ it to the piezo buzzer's earcon grammar.
 Modes:
   off    no routine personality feedback; safety feedback still sounds
   work   deterministic acknowledgement/status earcons, no idle behaviour
-  alive  Work feedback for now; idle behaviour is a later prototype
-  lively R2-style prosody: same meanings, chirps/warbles/grumbles/yawns
+  alive  Work feedback for now; no autonomous idle behaviour yet
+  lively R2-style prosody plus guarded idle signs of life
 
 Speech is deliberately not implemented here. If a speaker is added,
 selected events can gain a spoken backend without changing callers.
@@ -35,6 +35,8 @@ EVENT_TUNES = {
     "fault": "fault",
     "stopped": "stopped",
     "holding_reminder": "holding_reminder",
+    "curious": "curious",
+    "bored": "question",
     "wake": "wake",
     "sleep": "rest",
 }
@@ -52,6 +54,8 @@ LIVELY_EVENT_TUNES = {
     "fault": "r2_fault",
     "stopped": "r2_stopped",
     "holding_reminder": "r2_holding",
+    "curious": "r2_curious",
+    "bored": "r2_unsure",
     "wake": "r2_wake",
     "sleep": "r2_sleep",
 }

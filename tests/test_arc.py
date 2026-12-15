@@ -1,11 +1,13 @@
 """ARC_Muse test suite - all in simulation mode, no GPIO required."""
 
 import copy
+import random
 
 import numpy as np
 import pytest
 
 from feedback import EVENT_TUNES, LIVELY_EVENT_TUNES, Feedback
+from idle import IdlePersonality
 from kinematics import Kinematics
 from main import Context, execute, parse_cli
 from robot import Robot
@@ -363,7 +365,7 @@ def test_buzzer_volume_and_mute(config):
     assert buzzer.set_volume(0.5) == 0.5
     assert buzzer._density() == pytest.approx(0.25)
     assert buzzer.set_volume(2.0) == 1.0  # clamped
-    assert buzzer.volume_word("quiet") == 0.15
+    assert buzzer.volume_word("quiet") == 0.1
     assert buzzer.volume_word("off") == 0.0
     assert buzzer.volume_word("normal") == buzzer.default_volume
     assert buzzer.nudge_volume(0.1) == pytest.approx(
@@ -536,3 +538,100 @@ def test_actual_commands_acknowledge_in_lively_and_voice(config, robot,
     buzzer.played.clear()
     execute(ctx, {"action": "move", "joint": "elbow", "angle": -30})
     assert buzzer.played == ["r2_understood", "r2_done"]
+
+
+
+# -- Lively idle personality ---------------------------------------------------
+
+
+def _idle_setup(config, robot, clock):
+    buzzer = ArcBuzzer(config, sim=True)
+    feedback = Feedback(buzzer, config)
+    feedback.set_mode("lively")
+    idle = IdlePersonality(
+        robot, feedback, config, clock=clock,
+        rng=random.Random(7), sleeper=lambda seconds: None)
+    return buzzer, feedback, idle
+
+
+def test_lively_idle_escalates_and_restores_home(config, armed_robot, clock):
+    buzzer, feedback, idle = _idle_setup(config, armed_robot, clock)
+    home = armed_robot.get_current_angles()
+
+    clock.advance(299)
+    assert idle.tick() is None
+    clock.advance(1)
+    assert idle.tick() == 1
+    assert armed_robot.get_current_angles() == home
+    assert buzzer.played == ["r2_curious"]
+
+    clock.advance(600)
+    assert idle.tick() == 2
+    assert armed_robot.get_current_angles() == home
+
+    clock.advance(900)
+    assert idle.tick() == 3
+    assert armed_robot.get_current_angles() == home
+    assert buzzer.played[-1] == "r2_unsure"  # bored question
+
+    # No repeat until the polite bored-repeat interval.
+    clock.advance(1799)
+    assert idle.tick() is None
+    clock.advance(1)
+    assert idle.tick() == 3
+
+    # Any activity resets boredom.
+    idle.note_activity()
+    assert idle.stage == 0
+    assert idle.tick() is None
+
+
+def test_lively_idle_guardrails(config, armed_robot, clock):
+    buzzer, feedback, idle = _idle_setup(config, armed_robot, clock)
+    clock.advance(3600)
+
+    feedback.set_mode("work")
+    assert idle.tick() is None
+    feedback.set_mode("lively")
+    feedback.set_focus(True)
+    assert idle.tick() is None
+    feedback.set_focus(False)
+
+    armed_robot.holding_object = "pen"
+    assert idle.tick() is None
+    armed_robot.holding_object = None
+
+    armed_robot.move_joint("elbow", -10)  # no longer parked near HOME
+    assert idle.tick() is None
+    armed_robot.home()
+    assert idle.tick() == 3
+    assert buzzer.played == ["r2_unsure"]
+
+
+def test_lively_idle_never_wakes_disarmed_robot(config, robot, clock):
+    buzzer, feedback, idle = _idle_setup(config, robot, clock)
+    clock.advance(7200)
+    assert robot.armed is False
+    assert idle.tick() is None
+    assert robot.armed is False
+    assert buzzer.played == []
+
+
+def test_idle_cli_commands(config, robot, tmp_path):
+    from bench import BenchAssistant
+    from behaviors import NudgeMemory
+    from places import PlaceBook
+
+    places = PlaceBook(path=str(tmp_path / "places.json"))
+    ctx = Context(
+        robot,
+        Kinematics(config),
+        places,
+        BenchAssistant(robot, places),
+        NudgeMemory(),
+        ArcBuzzer(config, sim=True),
+    )
+    assert parse_cli("idle", ctx) == {"action": "idle"}
+    assert parse_cli("idle test", ctx) == {"action": "idle", "stage": 1}
+    assert parse_cli("idle curious", ctx) == {"action": "idle", "stage": 2}
+    assert parse_cli("idle bored", ctx) == {"action": "idle", "stage": 3}

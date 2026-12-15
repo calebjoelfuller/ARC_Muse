@@ -181,7 +181,7 @@ DEFAULT_TUNES = {
 # pigpio default sample is 5 us; keep carrier a multiple of that.
 CARRIER_US = 20
 
-VOLUME_WORDS = {"off": 0.0, "quiet": 0.15, "normal": None, "loud": 0.65}
+VOLUME_WORDS = {"off": 0.0, "quiet": 0.1, "normal": None, "loud": 0.65}
 
 
 class ArcBuzzer:

@@ -156,6 +156,7 @@ sequence <name>       wave / nod / yes / shake / confused / point / drop
 procedure <name>      take / give
 beep [tune]           ready / heard / understood / done / unsure / ...
 personality <mode>    off / work / alive / lively (bare = report)
+idle [test|curious|bored]  lively idle report / force a test behaviour
 focus / relax         suppress / restore routine personality feedback
 sound on|off          buzzer on/off (mute keeps the volume setting)
 volume [0..1|up|down|quiet|normal|loud|off]   buzzer volume (bare = report)
@@ -184,13 +185,22 @@ deterministic earcon grammar rather than speech:
 `personality off|work|alive|lively` selects the mode. Off suppresses
 routine feedback but not safety feedback. `focus` temporarily does the
 same during teaching or bench work; `relax` restores the selected mode.
-Alive currently uses Work feedback while idle behaviour is being
-designed. Lively uses R2-style prosody: the same event meanings, but
+Alive currently uses Work feedback and has no autonomous idle
+behaviour. Lively uses R2-style prosody: the same event meanings, but
 with chirps, pitch bends, warbles, grumbles and yawns (`r2_*` tunes).
 Short joint/nudge commands acknowledge acceptance before motion in
 Lively mode and in voice mode; Work keyboard commands acknowledge
-completion only. Speech remains a possible future speaker/amplifier
-upgrade.
+completion only.
+
+Lively also has guarded idle signs of life (`idle.py`). It never arms
+or wakes ARC, and only acts while already armed, empty-handed, parked
+near HOME and not in Focus. After 5 minutes inactive it glances
+around, after 15 minutes it gets curious, and after 30 minutes it droops,
+perks up and asks a bored question. Every behaviour restores the exact
+parked pose. Any command resets the boredom clock. Timings live in
+`config.json` → `personality.idle`; `idle`, `idle test`,
+`idle curious` and `idle bored` report or force-test the stages.
+Speech remains a possible future speaker/amplifier upgrade.
 
 ## Safety supervisor (`safety.py`)
 
@@ -240,6 +250,7 @@ bench.py           Bench assistant: fetch / return / hold / release
 voice_parser.py    Pure text -> command parser (no audio deps, tested)
 voice_control.py   Optional Vosk/PyAudio mic loop (lazy imports)
 feedback.py        Personality modes + semantic feedback events
+idle.py            Lively idle signs of life with strict guardrails
 sounds.py          Piezo buzzer earcons (Grok pulse-density wave engine)
 config.json        All hardware truth: GPIO, limits, geometry, objects, safety
 tests/             pytest suite (simulation mode)
