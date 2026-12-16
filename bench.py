@@ -14,6 +14,8 @@ That refusal is deliberate: an invented pose with a screwdriver in the
 gripper is worse than no pose at all.
 """
 
+from robot import MotionStoppedError
+
 
 class BenchAssistant:
     def __init__(self, robot, places, config=None):
@@ -86,6 +88,17 @@ class BenchAssistant:
     def _go(self, joints):
         self.robot.move_all(joints)
 
+    def _sync_carried_state(self):
+        """Keep bench state honest if motion stops mid-operation."""
+        held = getattr(self.robot, "holding_object", None)
+        if held is not None:
+            self.current_object = held
+            self.current_slot = self.current_slot or self.slot_for_object(held)
+        elif self.current_object is not None:
+            # The gripper opened (or eased off) before the stop.
+            self.current_object = None
+            self.current_slot = None
+
     # -- operations --------------------------------------------------------
 
     def fetch(self, object_name):
@@ -106,13 +119,17 @@ class BenchAssistant:
             return False
 
         print(f"Fetching '{object_name}' from {slot_name}...")
-        self._go(self._place_joints(slot["approach_place"]))
-        self._go(self._place_joints(slot["grasp_place"]))
-        self.robot.grasp(object_name)
-        # Returning to the approach pose IS the lift: it is taught
-        # above the slot, so going back there raises the object clear.
-        self._go(self._place_joints(slot["approach_place"]))
-        self._go(handover)
+        try:
+            self._go(self._place_joints(slot["approach_place"]))
+            self._go(self._place_joints(slot["grasp_place"]))
+            self.robot.grasp(object_name)
+            # Returning to the approach pose IS the lift: it is taught
+            # above the slot, so going back there raises the object clear.
+            self._go(self._place_joints(slot["approach_place"]))
+            self._go(handover)
+        except MotionStoppedError:
+            self._sync_carried_state()
+            raise
         self.current_object = object_name
         self.current_slot = slot_name
         print(f"'{object_name}' is at the handover point. "
@@ -133,11 +150,15 @@ class BenchAssistant:
             return False
 
         print(f"Returning '{self.current_object}' to {slot_name}...")
-        self._go(self._place_joints(slot["approach_place"]))
-        self._go(self._place_joints(slot["grasp_place"]))
-        self.robot.open_gripper()
-        self._go(self._place_joints(slot["approach_place"]))
-        self.robot.home()
+        try:
+            self._go(self._place_joints(slot["approach_place"]))
+            self._go(self._place_joints(slot["grasp_place"]))
+            self.robot.open_gripper()
+            self._go(self._place_joints(slot["approach_place"]))
+            self.robot.home()
+        except MotionStoppedError:
+            self._sync_carried_state()
+            raise
         print("Returned.")
         self.current_object = None
         self.current_slot = None
@@ -155,7 +176,11 @@ class BenchAssistant:
         if problem:
             print(f"Cannot hold: {problem}")
             return False
-        self._go(handover)
+        try:
+            self._go(handover)
+        except MotionStoppedError:
+            self._sync_carried_state()
+            raise
         print(f"Holding '{self.current_object}' at the handover point. "
               f"Grip timeout still applies "
               f"({self.robot.safety.release_s:.0f}s max).")
@@ -163,7 +188,11 @@ class BenchAssistant:
 
     def release(self):
         """Hand over whatever is carried: open the gripper here."""
-        self.robot.release()
+        try:
+            self.robot.release()
+        except MotionStoppedError:
+            self._sync_carried_state()
+            raise
         self.current_object = None
         self.current_slot = None
         return True

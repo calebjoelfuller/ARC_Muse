@@ -34,9 +34,15 @@ class PlaceBook:
             self.places = {}
 
     def save(self):
-        with open(self.path, "w") as f:
+        # Atomic replace: a power cut mid-save must not corrupt the
+        # taught places ARC relies on for bench work.
+        tmp_path = f"{self.path}.tmp"
+        with open(tmp_path, "w") as f:
             json.dump(self.places, f, indent=2)
             f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, self.path)
 
     def names(self):
         return sorted(self.places.keys())

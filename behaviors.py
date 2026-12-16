@@ -21,7 +21,18 @@ Procedure step forms (in config.json):
   any step may add "hold": seconds to wait after the step
 """
 
-from time import sleep
+def _hold(robot, seconds):
+    """Wait between steps, honouring cooperative stop and sim mode."""
+    remaining = max(0.0, float(seconds))
+    while remaining > 0:
+        if hasattr(robot, "check_stop"):
+            robot.check_stop()
+        chunk = min(0.05, remaining)
+        if hasattr(robot, "_sleep"):
+            robot._sleep(chunk)
+        remaining -= chunk
+    if hasattr(robot, "check_stop"):
+        robot.check_stop()
 
 
 class NudgeMemory:
@@ -65,6 +76,8 @@ def play_sequence(robot, name):
     print(f"Sequence: {name}")
 
     for step in seq.get("steps", []):
+        if hasattr(robot, "check_stop"):
+            robot.check_stop()
         hold = float(step.get("hold", 0.2))
         if "add" in step:
             current = robot.get_current_angles()
@@ -81,7 +94,7 @@ def play_sequence(robot, name):
             }
             if moves:
                 robot.move_all(moves, quiet=True)
-        sleep(hold)
+        _hold(robot, hold)
 
     if seq.get("restore", True):
         robot.move_all(saved, quiet=True)
@@ -137,6 +150,8 @@ def play_procedure(robot, name, dispatch, depth=0):
 
     print(f"Procedure: {name}")
     for step in procedures[name].get("steps", []):
+        if hasattr(robot, "check_stop"):
+            robot.check_stop()
         cmd = step_to_command(step)
         if cmd is not None:
             if cmd.get("action") == "procedure":
@@ -145,6 +160,6 @@ def play_procedure(robot, name, dispatch, depth=0):
                 dispatch(cmd)
         hold = float(step.get("hold", 0))
         if hold > 0:
-            sleep(hold)
+            _hold(robot, hold)
     print(f"Procedure done: {name}")
     return True

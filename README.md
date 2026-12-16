@@ -52,7 +52,7 @@ i.e. straight into a stall on any held object. That is the burnout
 mechanism. Grasping here is per-object:
 
 ```
-grasp pen          # closes, in small steps, to pen's grasp_angle only
+grasp pen          # closes gently to pen's grasp_angle only
 grasp screwdriver  # a different, wider angle for a wider object
 ```
 
@@ -73,7 +73,7 @@ angle above 0°. Plus the safety supervisor (below) as a backstop.
 | Grip timeout / force | None | None | **Warn 45s, ease-off 60s; optional INA219 current back-off** |
 | Bench assistant | No | No | **fetch/return/hold, taught tray slots** |
 | Voice | No | Vosk, parser coupled to mic | Parser decoupled + tested; mic loop optional |
-| Simulation / tests | No (readme promised tests/) | No | **--sim mock servos; 24 pytest tests** |
+| Simulation / tests | No (readme promised tests/) | No | **--sim mock servos; 52 pytest tests** |
 | Idle behaviour | No | Yes (fidgets) | Dropped (bench assistant shouldn't wander) |
 
 Kept from Grok, because they worked: kinematics geometry + Jacobian
@@ -103,7 +103,7 @@ the externally-managed-environment rule):
 
 ```bash
 sudo apt install -y python3-pytest
-python3 -m pytest tests/ -q    # expect: 24 passed
+python3 -m pytest tests/ -q    # expect: 52 passed
 ```
 
 Optional voice mode (Vosk model folder `vosk-model-small-en-us-0.15`
@@ -111,8 +111,28 @@ next to main.py, as with ARC_Grok):
 
 ```bash
 pip install -r requirements-voice.txt    # vosk, pyaudio
-# then, inside the CLI:  voice
+# then, inside the CLI:
+voice devices   # list microphones
+voice test      # diagnostic only: level, confidence, transcript, parse
+voice           # live voice control
 ```
+
+`config.json` → `voice.input_device_name` can select a microphone by
+name fragment (default `Microsoft`, for Caleb's webcam); set
+`voice.input_device` to an index to override it. Voice mode is a
+constrained offline grammar, not free-form speech. There is no wake
+word yet, and spoken stop cannot interrupt a move already executing.
+
+Optional webcam stills use ffmpeg/V4L2 if installed, otherwise OpenCV:
+
+```bash
+sudo apt install ffmpeg
+# then, inside the CLI:  camera test   (or: photo)
+```
+
+Photos are saved under `photos/` by default. Camera vision beyond
+stills is future work; it must remain advisory to the normal joint
+limits and safety supervisor.
 
 ### Simulation mode (any machine, no GPIO)
 
@@ -156,6 +176,9 @@ sequence <name>       wave / nod / yes / shake / confused / point / drop
 procedure <name>      take / give
 beep [tune]           ready / heard / understood / done / unsure / ...
 personality <mode>    off / work / alive / lively (bare = report)
+motion [profile]      scurve / sine / smootherstep (bare = report)
+motion speed|accel|decel <value>   tune S-curve limits at runtime
+stop                  hold position (Ctrl-C once also stops motion)
 idle [test|curious|bored]  lively idle report / force a test behaviour
 focus / relax         suppress / restore routine personality feedback
 sound on|off          buzzer on/off (mute keeps the volume setting)
@@ -163,6 +186,9 @@ volume [0..1|up|down|quiet|normal|loud|off]   buzzer volume (bare = report)
 status                joint angles + grip xyz from kinematics
 parse <text>          test the voice parser on a phrase (no motion)
 voice                 voice mode (optional deps required)
+voice test            microphone diagnostic, no motion
+voice devices         list microphone input devices
+photo / camera test   capture one webcam still
 quit                  rest (if armed), detach, exit
 ```
 
@@ -194,22 +220,48 @@ completion only.
 
 Lively also has guarded idle signs of life (`idle.py`). It never arms
 or wakes ARC, and only acts while already armed, empty-handed, parked
-near HOME and not in Focus. After 5 minutes inactive it glances
-around, after 15 minutes it gets curious, and after 30 minutes it droops,
+near HOME and not in Focus. After 3 minutes inactive it glances
+around, after 10 minutes it gets curious, and after 20 minutes it droops,
 perks up and asks a bored question. Every behaviour restores the exact
 parked pose. Any command resets the boredom clock. Timings live in
 `config.json` → `personality.idle`; `idle`, `idle test`,
 `idle curious` and `idle bored` report or force-test the stages.
 Speech remains a possible future speaker/amplifier upgrade.
 
+## Motion profiles (`robot.py`)
+
+Normal moves use a synchronised S-curve by default: velocity rises
+with a smooth quintic ramp, cruises on longer moves, then falls smoothly
+to rest. Duration is derived from the largest joint delta plus the
+configured peak velocity and acceleration/deceleration limits in
+`config.json` → `motion`. Updates are scheduled against absolute
+20 ms deadlines; if Python or gpiozero runs late, stale intermediate
+targets are skipped rather than replayed.
+
+`motion scurve`, `motion sine`, and `motion smootherstep` switch the
+profile at runtime for A/B testing; bare `motion` reports the current
+settings and last-move timing/lateness. `motion speed`, `motion accel`
+and `motion decel` tune the S-curve limits live, so a good-feeling
+combination can be found on the real arm before copying it into
+`config.json`. Sine and smootherstep retain the legacy average-speed pace.
+Grasping and gripper opening use gentler gripper-specific speeds.
+The old smootherstep is mathematically smooth but creeps below servo
+deadband/backlash at the ends and then surges through the middle,
+which can feel stepped or shaky on the real arm.
+
 ## Safety supervisor (`safety.py`)
 
 - **Arm/disarm:** every motion path checks `require_armed()`.
+- **Cooperative stop:** `stop`, `freeze`, or Ctrl-C once asks running
+  motion, sequences, procedures and bench operations to hold position
+  at the next 20 ms tick. Servos are not detached, so ARC does not drop.
+  Ctrl-C twice quickly interrupts the program and uses the normal
+  rest/detach shutdown path.
 - **Grip hold monitor:** while the gripper is continuously closed on
   an object - warn at **45 s**, ease off 5° at **60 s** (configurable
-  in `config.json` → `safety`). Checked via `Robot.check_safety()`,
-  which the CLI calls after every command - no reliance on a
-  background thread. The 60 s release is a *backup fuse*; the primary
+  in `config.json` → `safety`). A background monitor checks every
+  second, including while Caleb does nothing; the CLI also checks
+  after commands. The 60 s release is a *backup fuse*; the primary
   protection is per-object grasp angles.
 - **Current sensing (optional, not fitted):** `current_sensor.py` is
   a code-complete INA219 reader, disabled by default. When fitted on
@@ -249,6 +301,7 @@ places.py          Teachable named places (places.json, gitignored)
 bench.py           Bench assistant: fetch / return / hold / release
 voice_parser.py    Pure text -> command parser (no audio deps, tested)
 voice_control.py   Optional Vosk/PyAudio mic loop (lazy imports)
+camera.py          Optional webcam still capture (ffmpeg/OpenCV)
 feedback.py        Personality modes + semantic feedback events
 idle.py            Lively idle signs of life with strict guardrails
 sounds.py          Piezo buzzer earcons (Grok pulse-density wave engine)

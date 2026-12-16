@@ -17,11 +17,15 @@ Design rules (the whole point of ARC_Muse, from the Dec 2026 audit):
   target before anything moves, so a bad pose fails atomically instead
   of half-moving and then complaining.
 
-- Motion is ramped and synchronised: all joints in a move follow the
-  same smootherstep easing over one shared duration (based on the
-  largest joint delta), updating in small steps. No jump-to-angle
-  moves anywhere in the main path - that was ARC_Grok's main motion
-  defect and a source of inrush current and mechanical shock.
+- Motion is ramped and synchronised: all joints in a move follow one
+  shared profile over one shared duration, updating against absolute
+  deadlines so a late Python loop skips stale samples instead of
+  replaying them. The default S-curve accelerates with a smooth
+  quintic velocity ramp, cruises on longer moves, then decelerates smoothly
+  to rest. Legacy smootherstep and raised-cosine sine profiles remain
+  selectable for A/B testing. No jump-to-angle moves anywhere in the
+  main path - that was ARC_Grok's main motion defect and a source of
+  inrush current and mechanical shock.
 
 - The gripper is a DS3225: -58 = fully open, 0 = ALREADY loosely
   closed. grasp(object) closes in small steps to that object's own
@@ -32,6 +36,7 @@ Design rules (the whole point of ARC_Muse, from the Dec 2026 audit):
 
 import json
 import math
+import threading
 import time
 from pathlib import Path
 
@@ -52,16 +57,211 @@ def load_config(config_path="config.json"):
         return json.load(f)
 
 
+MOTION_PROFILES = ("scurve", "sine", "smootherstep")
+
+
+class MotionStoppedError(RuntimeError):
+    """Raised when a cooperative stop interrupts motion.
+
+    The servos keep their last commanded pulse, so ARC holds position
+    rather than detaching and dropping under gravity.
+    """
+
+
+def validate_config(config):
+    """Fail early on config errors that could move ARC wrongly."""
+    errors = []
+    if not isinstance(config, dict):
+        raise ValueError("Invalid ARC config: top level must be an object")
+
+    joints = config.get("joints")
+    if not isinstance(joints, dict) or not joints:
+        errors.append("joints must be a non-empty object")
+        joints = {}
+    pins = {}
+    for name, cfg in joints.items():
+        if not isinstance(cfg, dict):
+            errors.append(f"joint {name} must be an object")
+            continue
+        pin = cfg.get("pin")
+        if not isinstance(pin, int) or isinstance(pin, bool):
+            errors.append(f"joint {name} pin must be an integer")
+        elif pin in pins:
+            errors.append(
+                f"joints {pins[pin]} and {name} share GPIO pin {pin}")
+        else:
+            pins[pin] = name
+        try:
+            lo = float(cfg["min_angle"])
+            hi = float(cfg["max_angle"])
+            if lo >= hi:
+                errors.append(f"joint {name} min_angle must be below max_angle")
+        except (KeyError, TypeError, ValueError):
+            errors.append(f"joint {name} needs numeric min/max angles")
+
+    poses = config.get("poses", {})
+    if not isinstance(poses, dict):
+        errors.append("poses must be an object")
+        poses = {}
+    for pose_name, pose in poses.items():
+        if not isinstance(pose, dict):
+            errors.append(f"pose {pose_name} must be an object")
+            continue
+        for joint, angle in pose.items():
+            if joint not in joints:
+                errors.append(f"pose {pose_name} uses unknown joint {joint}")
+                continue
+            try:
+                lo = float(joints[joint]["min_angle"])
+                hi = float(joints[joint]["max_angle"])
+                if not lo <= float(angle) <= hi:
+                    errors.append(
+                        f"pose {pose_name} {joint}={angle} is outside "
+                        f"{lo}..{hi}")
+            except (KeyError, TypeError, ValueError):
+                pass  # already reported above
+
+    motion = config.get("motion", {})
+    if not isinstance(motion, dict):
+        errors.append("motion must be an object")
+        motion = {}
+    profile = str(motion.get("profile", "scurve")).lower()
+    if profile not in MOTION_PROFILES:
+        errors.append(f"motion.profile must be one of {MOTION_PROFILES}")
+    for key in ("deg_per_s", "max_velocity_deg_s",
+                "max_acceleration_deg_s2", "max_deceleration_deg_s2",
+                "min_duration_s", "max_duration_s", "step_s"):
+        if key in motion:
+            try:
+                if float(motion[key]) <= 0:
+                    errors.append(f"motion.{key} must be positive")
+            except (TypeError, ValueError):
+                errors.append(f"motion.{key} must be numeric")
+
+    idle = ((config.get("personality", {}) or {}).get("idle", {}) or {})
+    if isinstance(idle, dict):
+        thresholds = []
+        for key in ("first_after_s", "curious_after_s", "bored_after_s"):
+            if key in idle:
+                try:
+                    thresholds.append(float(idle[key]))
+                except (TypeError, ValueError):
+                    errors.append(f"personality.idle.{key} must be numeric")
+        if thresholds != sorted(thresholds):
+            errors.append("personality idle thresholds must increase")
+
+    gripper = config.get("gripper", {}) or {}
+    loosely_closed = gripper.get("loosely_closed_angle", 0)
+    objects = config.get("objects", {})
+    if isinstance(objects, dict):
+        for name, obj in objects.items():
+            if not isinstance(obj, dict) or "grasp_angle" not in obj:
+                errors.append(f"object {name} needs a grasp_angle")
+                continue
+            try:
+                if float(obj["grasp_angle"]) > float(loosely_closed):
+                    errors.append(
+                        f"object {name} grasp_angle is past loosely-closed")
+            except (TypeError, ValueError):
+                errors.append(f"object {name} grasp_angle must be numeric")
+
+    if errors:
+        raise ValueError("Invalid ARC config: " + "; ".join(errors))
+    return config
+
+
 def _smootherstep(t):
-    """Easing profile: zero velocity AND zero acceleration at both ends."""
+    """Legacy easing: zero velocity AND zero acceleration at both ends.
+
+    Mathematically very smooth, but it creeps for a long time at each
+    end and then surges through the middle (peak velocity is 1.875x
+    the average). On ARC that can feel stepped or shaky: the first
+    commanded increments are below servo deadband/backlash, then the
+    target runs away and the servo chases it in pulses.
+    """
     t = max(0.0, min(1.0, t))
     return t * t * t * (t * (t * 6 - 15) + 10)
+
+
+def _sine_ease(t):
+    """Raised-cosine position profile (sinusoidal velocity)."""
+    t = max(0.0, min(1.0, t))
+    return 0.5 - 0.5 * math.cos(math.pi * t)
+
+
+def _velocity_ramp_integral(u):
+    """Integral of the S-curve velocity ramp shape.
+
+    The velocity shape is f(u) = u + 4u^3 - 7u^4 + 3u^5. It starts
+    with finite acceleration and zero jerk, reaches useful velocity
+    quickly, then tapers acceleration to zero at cruise. A literal
+    raised-cosine velocity ramp was too gentle at the start: ARC
+    crept below servo deadband/backlash, then chased the target.
+    The ramp covers 0.6 of peak-velocity * ramp-time; the mirrored
+    deceleration ramp covers 0.4, giving a rapid but smooth stop.
+    """
+    u = max(0.0, min(1.0, u))
+    return (0.5 * u * u + u ** 4 - 1.4 * u ** 5 + 0.5 * u ** 6)
+
+
+# Peak derivative of the velocity ramp shape above.
+_RAMP_PEAK_ACCEL_FACTOR = 1.512
+
+
+def _scurve_ease(elapsed, duration, accel_time, decel_time):
+    """Normalised position for an S-curve velocity trapezoid.
+
+    Velocity rises smoothly, optionally cruises, then falls smoothly
+    to rest. Unlike a whole-move sine/smootherstep, a long move spends
+    most of its time at a useful cruise velocity instead of creeping
+    at the ends and surging in the middle.
+    """
+    if elapsed <= 0:
+        return 0.0
+    if elapsed >= duration:
+        return 1.0
+    accel_time = max(0.0, min(float(accel_time), duration))
+    decel_time = max(0.0, min(float(decel_time), duration - accel_time))
+    cruise_time = duration - accel_time - decel_time
+    # Area under the normalised velocity curve.
+    area_factor = cruise_time + 0.6 * accel_time + 0.4 * decel_time
+    peak = 1.0 / area_factor
+
+    if accel_time > 0 and elapsed < accel_time:
+        u = elapsed / accel_time
+        return peak * accel_time * _velocity_ramp_integral(u)
+    if elapsed < accel_time + cruise_time:
+        return peak * (0.6 * accel_time + elapsed - accel_time)
+    if decel_time <= 0:
+        return 1.0
+    u = (elapsed - accel_time - cruise_time) / decel_time
+    return peak * (
+        0.6 * accel_time + cruise_time + decel_time * (
+            u - _velocity_ramp_integral(u)))
+
+
+def motion_ease(profile, elapsed, duration, accel_time=0.0,
+                decel_time=0.0):
+    """Evaluate a named motion profile at `elapsed` seconds."""
+    if duration <= 0:
+        return 1.0
+    profile = str(profile).lower()
+    if profile == "scurve":
+        return _scurve_ease(elapsed, duration, accel_time, decel_time)
+    if profile == "sine":
+        return _sine_ease(elapsed / duration)
+    if profile == "smootherstep":
+        return _smootherstep(elapsed / duration)
+    raise ValueError(
+        f"Unknown motion profile: {profile}. "
+        f"Choose one of: {', '.join(MOTION_PROFILES)}")
 
 
 class Robot:
     def __init__(self, config_path="config.json", config=None, sim=False,
                  clock=time.monotonic, current_reader=None):
-        self.config = config if config is not None else load_config(config_path)
+        self.config = validate_config(
+            config if config is not None else load_config(config_path))
         # Simulation can come from the flag, the CLI --sim, or config.
         self.sim = bool(sim or self.config.get("simulation", {}).get("enabled"))
 
@@ -71,12 +271,44 @@ class Robot:
             grip_cfg.get("loosely_closed_angle", 0))
 
         motion = self.config.get("motion", {})
+        self.motion_profile = str(
+            motion.get("profile", "scurve")).lower()
+        if self.motion_profile not in MOTION_PROFILES:
+            raise ValueError(
+                f"Unknown motion profile: {self.motion_profile}. "
+                f"Choose one of: {', '.join(MOTION_PROFILES)}")
+        # Legacy average-speed setting, retained so the sine and
+        # smootherstep profiles can be A/B tested at their old pace.
         self.deg_per_s = float(motion.get("deg_per_s", 90))
-        self.min_duration = float(motion.get("min_duration_s", 0.3))
+        self.max_velocity = float(
+            motion.get("max_velocity_deg_s", 225))
+        self.max_acceleration = float(
+            motion.get("max_acceleration_deg_s2", 1500))
+        self.max_deceleration = float(
+            motion.get("max_deceleration_deg_s2", 1900))
+        # For the quintic velocity ramp, peak acceleration is
+        # 1.512 * peak_velocity / ramp_time. Derive the default ramp
+        # times from the configured limits unless overridden.
+        self.accel_time = float(motion.get(
+            "accel_time_s",
+            _RAMP_PEAK_ACCEL_FACTOR * self.max_velocity
+            / self.max_acceleration
+            if self.max_acceleration > 0 else 0.227))
+        self.decel_time = float(motion.get(
+            "decel_time_s",
+            _RAMP_PEAK_ACCEL_FACTOR * self.max_velocity
+            / self.max_deceleration
+            if self.max_deceleration > 0 else 0.179))
+        self.min_duration = float(motion.get("min_duration_s", 0.18))
         self.max_duration = float(motion.get("max_duration_s", 2.5))
         self.step_s = float(motion.get("step_s", 0.02))
-        self.grasp_step_deg = float(motion.get("grasp_step_deg", 4))
-        self.grasp_step_pause = float(motion.get("grasp_step_pause_s", 0.05))
+        # The gripper gets its own gentler pace: closing onto an object
+        # and opening to release it should never use full arm speed.
+        self.grasp_speed = float(motion.get("grasp_speed_deg_s", 35))
+        self.gripper_open_speed = float(
+            motion.get("gripper_open_speed_deg_s", 90))
+        self._stop_requested = threading.Event()
+        self.last_motion_stats = None
 
         # Software's believed position: the startup pose (REST, folded -
         # how the arm is parked), WITHOUT moving anything.
@@ -161,6 +393,10 @@ class Robot:
             try:
                 self.go_to_pose(
                     "rest", duration=self._deliberate_duration("rest"))
+            except MotionStoppedError:
+                # A deliberate stop means hold position and stay armed;
+                # do not quietly disarm halfway through the fold.
+                raise
             except Exception as e:
                 print(f"Could not reach rest pose ({e}); disarming anyway.")
         self.disarm()
@@ -177,10 +413,160 @@ class Robot:
 
     # -- motion ------------------------------------------------------------
 
-    def move_all(self, targets, duration=None, quiet=False):
+    # -- cooperative stop --------------------------------------------------
+
+    def request_stop(self):
+        """Ask any running motion to hold position at the next tick."""
+        self._stop_requested.set()
+
+    def clear_stop(self):
+        self._stop_requested.clear()
+
+    @property
+    def stop_requested(self):
+        return self._stop_requested.is_set()
+
+    def check_stop(self):
+        if self.stop_requested:
+            raise MotionStoppedError(
+                "Motion stopped; ARC is holding its current position.")
+
+    # -- motion tuning -----------------------------------------------------
+
+    def set_motion_profile(self, profile):
+        """Select the runtime motion profile for A/B testing."""
+        profile = str(profile).lower()
+        if profile not in MOTION_PROFILES:
+            raise ValueError(
+                f"Unknown motion profile: {profile}. "
+                f"Choose one of: {', '.join(MOTION_PROFILES)}")
+        self.motion_profile = profile
+        return self.motion_profile
+
+    def set_motion_limits(self, max_velocity=None,
+                          max_acceleration=None,
+                          max_deceleration=None):
+        """Tune S-curve limits at runtime without editing config."""
+        updates = (
+            ("max_velocity", max_velocity, 30, 360, "deg/s"),
+            ("max_acceleration", max_acceleration, 100, 4000, "deg/s^2"),
+            ("max_deceleration", max_deceleration, 100, 5000, "deg/s^2"),
+        )
+        for attr, value, lo, hi, unit in updates:
+            if value is None:
+                continue
+            value = float(value)
+            if not lo <= value <= hi:
+                raise ValueError(
+                    f"{attr} must be between {lo} and {hi} {unit}.")
+            setattr(self, attr, value)
+        self.accel_time = (
+            _RAMP_PEAK_ACCEL_FACTOR * self.max_velocity
+            / self.max_acceleration)
+        self.decel_time = (
+            _RAMP_PEAK_ACCEL_FACTOR * self.max_velocity
+            / self.max_deceleration)
+        return self.motion_report()
+
+    def motion_report(self):
+        report = (
+            f"Motion profile: {self.motion_profile} "
+            f"(max {self.max_velocity:.0f} deg/s, "
+            f"accel {self.max_acceleration:.0f} deg/s^2, "
+            f"decel {self.max_deceleration:.0f} deg/s^2, "
+            f"update {self.step_s * 1000:.0f} ms)")
+        stats = self.last_motion_stats
+        if stats:
+            report += (
+                f"\nLast move: {stats['profile']}, "
+                f"{stats['largest_delta_deg']:.0f} deg in "
+                f"{stats['duration_s']:.2f} s, "
+                f"{stats['samples']} samples, "
+                f"max lateness {stats['max_lateness_ms']:.0f} ms"
+                + (", stopped early" if stats.get("stopped") else ""))
+        return report
+
+    def _motion_plan(self, largest, duration=None, profile=None):
+        """Return (duration, accel_time, decel_time) for a move.
+
+        The S-curve duration is derived from peak velocity and peak
+        acceleration/deceleration limits. Short moves never reach
+        cruise velocity; long moves accelerate, cruise, then stop.
+        Sine/smootherstep retain the legacy average-speed duration so
+        Caleb can A/B the old feel against the new one. An explicit
+        duration (wake, sleep, idle) always wins.
+        """
+        profile = str(profile or self.motion_profile).lower()
+        if profile not in MOTION_PROFILES:
+            raise ValueError(
+                f"Unknown motion profile: {profile}. "
+                f"Choose one of: {', '.join(MOTION_PROFILES)}")
+
+        if duration is not None:
+            duration = max(0.01, float(duration))
+            return (
+                duration,
+                min(self.accel_time, 0.35 * duration),
+                min(self.decel_time, 0.35 * duration),
+            )
+
+        if profile != "scurve":
+            duration = largest / self.deg_per_s \
+                if self.deg_per_s > 0 else 0.3
+            duration = max(self.min_duration,
+                           min(self.max_duration, duration))
+            return (
+                duration,
+                min(self.accel_time, 0.35 * duration),
+                min(self.decel_time, 0.35 * duration),
+            )
+
+        # Quintic velocity ramps:
+        # ramp_time = 1.512 * Vp / Apeak. The accel ramp covers
+        # 0.6*Vp*accel_time; the decel ramp covers 0.4*Vp*decel_time.
+        accel_factor = _RAMP_PEAK_ACCEL_FACTOR / self.max_acceleration \
+            if self.max_acceleration > 0 else 0.0
+        decel_factor = _RAMP_PEAK_ACCEL_FACTOR / self.max_deceleration \
+            if self.max_deceleration > 0 else 0.0
+        ramp_factor = 0.6 * accel_factor + 0.4 * decel_factor
+        if ramp_factor <= 0 or self.max_velocity <= 0:
+            duration = largest / self.deg_per_s \
+                if self.deg_per_s > 0 else 0.3
+            duration = max(self.min_duration,
+                           min(self.max_duration, duration))
+            return duration, 0.35 * duration, 0.35 * duration
+
+        # Peak velocity if the move is too short to cruise:
+        # distance = Vp * (0.6*accel_time + 0.4*decel_time).
+        triangular_peak = math.sqrt(largest / ramp_factor)
+        if triangular_peak <= self.max_velocity:
+            peak = triangular_peak
+            accel_time = accel_factor * peak
+            decel_time = decel_factor * peak
+            duration = accel_time + decel_time
+        else:
+            peak = self.max_velocity
+            accel_time = accel_factor * peak
+            decel_time = decel_factor * peak
+            ramp_distance = peak * (
+                0.6 * accel_time + 0.4 * decel_time)
+            cruise_time = max(0.0, largest - ramp_distance) / peak
+            duration = accel_time + cruise_time + decel_time
+
+        if duration < self.min_duration:
+            duration = self.min_duration
+            accel_time = min(accel_time, 0.35 * duration)
+            decel_time = min(decel_time, 0.35 * duration)
+        elif duration > self.max_duration:
+            duration = self.max_duration
+            accel_time = min(accel_time, 0.35 * duration)
+            decel_time = min(decel_time, 0.35 * duration)
+        return duration, accel_time, decel_time
+
+    def move_all(self, targets, duration=None, quiet=False, profile=None):
         """
         Ramped, synchronised move: every joint in `targets` starts and
-        arrives together, eased with a smootherstep profile.
+        arrives together, following the selected motion profile.
         Raises DisarmedError if disarmed, ValueError (before moving
         anything) if any target is outside its safe limits.
         """
@@ -196,21 +582,63 @@ class Robot:
         largest = max((abs(d) for d in deltas.values()), default=0.0)
         if largest < 1e-9:
             return
-        if duration is None:
-            duration = largest / self.deg_per_s if self.deg_per_s > 0 else 0.3
-            duration = max(self.min_duration,
-                           min(self.max_duration, duration))
+        profile = str(profile or self.motion_profile).lower()
+        duration, accel_time, decel_time = self._motion_plan(
+            largest, duration=duration, profile=profile)
         steps = max(1, int(math.ceil(duration / self.step_s))) \
             if self.step_s > 0 else 1
+        stats = {
+            "profile": profile,
+            "largest_delta_deg": largest,
+            "duration_s": duration,
+            "samples": 0,
+            "max_lateness_ms": 0.0,
+            "stopped": False,
+        }
+        self.last_motion_stats = stats
 
-        for i in range(1, steps + 1):
-            ease = _smootherstep(i / steps)
-            for name in targets:
-                angle = starts[name] + deltas[name] * ease
-                self.joints[name].set_angle(angle)
-                self.current_angles[name] = angle
-            if i < steps:
-                self._sleep(self.step_s)
+        # Establish the believed start pose first. On wake this is the
+        # REST pose, so the first pulses hold ARC where it is parked
+        # before the profile begins moving it.
+        for name in targets:
+            self.joints[name].set_angle(starts[name])
+            self.current_angles[name] = starts[name]
+
+        started = time.monotonic()
+        try:
+            for i in range(1, steps + 1):
+                self.check_stop()
+                scheduled = min(duration, i * self.step_s) \
+                    if self.step_s > 0 else duration
+                if self.sim:
+                    # Simulation does not wait; use the scheduled sample
+                    # so tests see the same trajectory shape as the arm.
+                    elapsed = scheduled
+                else:
+                    # Sleep until an absolute deadline, not for a fixed
+                    # interval after doing work. If Python or gpiozero
+                    # is late, evaluate the profile at the actual
+                    # elapsed time and skip stale intermediate targets.
+                    remaining = started + scheduled - time.monotonic()
+                    if remaining > 0:
+                        self._sleep(remaining)
+                    elapsed = min(duration, time.monotonic() - started)
+                    stats["max_lateness_ms"] = max(
+                        stats["max_lateness_ms"],
+                        max(0.0, elapsed - scheduled) * 1000.0)
+                self.check_stop()
+                ease = motion_ease(
+                    profile, elapsed, duration, accel_time, decel_time)
+                for name in targets:
+                    angle = starts[name] + deltas[name] * ease
+                    self.joints[name].set_angle(angle)
+                    self.current_angles[name] = angle
+                stats["samples"] += 1
+                if elapsed >= duration:
+                    break
+        except MotionStoppedError:
+            stats["stopped"] = True
+            raise
 
         # Land exactly on target (no float drift from the easing steps).
         for name in targets:
@@ -250,8 +678,8 @@ class Robot:
 
     def grasp(self, object_name):
         """
-        Close the gripper onto a known object, in small steps, stopping
-        at that object's grasp_angle from config. Never commands past
+        Close the gripper onto a known object with a gentle S-curve,
+        stopping at that object's grasp_angle from config. Never commands past
         the angle, and never past loosely-closed (0 deg) at all.
         Returns the final gripper angle.
         """
@@ -273,14 +701,14 @@ class Robot:
         self.joints["gripper"].check(target)
 
         current = self.current_angles["gripper"]
-        step = self.grasp_step_deg if target > current else -self.grasp_step_deg
-        angle = current
-        while (step > 0 and angle < target) or (step < 0 and angle > target):
-            angle = min(angle + step, target) if step > 0 \
-                else max(angle + step, target)
-            self.joints["gripper"].set_angle(angle)
-            self.current_angles["gripper"] = angle
-            self._sleep(self.grasp_step_pause)
+        distance = abs(target - current)
+        duration = max(
+            0.4, min(1.5, distance / self.grasp_speed
+                     if self.grasp_speed > 0 else 0.8))
+        self.move_all(
+            {"gripper": target}, duration=duration,
+            quiet=True, profile="scurve")
+        angle = self.current_angles["gripper"]
 
         self.holding_object = object_name
         self.safety.start_hold(object_name)
@@ -291,7 +719,14 @@ class Robot:
 
     def open_gripper(self):
         """The only gripper 'preset': fully open. Also ends hold tracking."""
-        self.move_all({"gripper": self.gripper_open})
+        distance = abs(
+            self.gripper_open - self.current_angles["gripper"])
+        duration = max(
+            0.3, min(0.8, distance / self.gripper_open_speed
+                     if self.gripper_open_speed > 0 else 0.6))
+        self.move_all(
+            {"gripper": self.gripper_open}, duration=duration,
+            profile="scurve")
         self.safety.end_hold()
         self.holding_object = None
 
@@ -364,8 +799,13 @@ class Robot:
     # -- status ----------------------------------------------------------------
 
     def status(self):
+        hold = ""
+        if self.holding_object is not None:
+            hold = f" ({self.safety.hold_seconds():.0f}s)"
         lines = ["", "ARC Status", "----------",
-                 f"armed: {self.armed}   holding: {self.holding_object}"]
+                 f"armed: {self.armed}   holding: "
+                 f"{self.holding_object}{hold}   "
+                 f"motion: {self.motion_profile}"]
         for name in JOINT_ORDER:
             joint = self.joints.get(name)
             if joint is None:

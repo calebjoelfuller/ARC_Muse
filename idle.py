@@ -76,6 +76,7 @@ class IdlePersonality:
             and self.feedback.mode == "lively"
             and not self.feedback.focused
             and self.robot.armed
+            and not getattr(self.robot, "stop_requested", False)
             and self.robot.holding_object is None
             and self._near_home()
         )

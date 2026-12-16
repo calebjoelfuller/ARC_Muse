@@ -66,6 +66,22 @@ DEFAULT_OBJECTS = ("pen", "screwdriver", "pliers", "parts_cup", "parts")
 
 _OBJECT_ALIASES = {"parts": "parts_cup", "partscup": "parts_cup"}
 
+# Config keys are identifiers, not things a human says. Grammar phrases
+# must use spoken names: "fetch shochu bottle", never
+# "fetch shochu_bottle".
+_OBJECT_SPOKEN_NAMES = {
+    "parts_cup": ("parts cup", "parts"),
+    "shochu_bottle": ("shochu bottle", "bottle"),
+}
+
+
+def spoken_object_names(object_name):
+    names = [str(object_name).replace("_", " ")]
+    for alias in _OBJECT_SPOKEN_NAMES.get(object_name, ()):
+        if alias not in names:
+            names.append(alias)
+    return tuple(names)
+
 
 def _base_phrases(objects=()):
     phrases = [
@@ -81,14 +97,21 @@ def _base_phrases(objects=()):
         "personality off", "personality work",
         "personality alive", "personality lively",
         "focus", "relax",
+        "volume quiet", "volume normal", "volume loud",
+        "volume up", "volume down", "quieter", "louder",
+        "mute", "unmute", "sound on", "sound off",
+        "motion scurve", "motion sine", "motion smootherstep",
+        "yes", "no", "confirm", "cancel",
+        "take a photo", "take photo", "photo", "camera test",
     ] + list(SEQUENCE_NAMES)
 
     for obj in objects:
-        phrases.append(f"fetch {obj}")
-        phrases.append(f"grasp {obj}")
-        phrases.append(f"grab {obj}")
-        phrases.append(f"get the {obj}")
-        phrases.append(f"fetch the {obj}")
+        for spoken in spoken_object_names(obj):
+            phrases.append(f"fetch {spoken}")
+            phrases.append(f"grasp {spoken}")
+            phrases.append(f"grab {spoken}")
+            phrases.append(f"get the {spoken}")
+            phrases.append(f"fetch the {spoken}")
 
     signs = ["", "minus ", "negative "]
     for names in JOINT_VOICE_NAMES.values():
@@ -132,7 +155,9 @@ def build_grammar(place_words=(), procedures=(), objects=()):
         name = str(name).strip().lower()
         if name:
             phrases.append(name)
-    return phrases
+            phrases.append(f"procedure {name}")
+    # De-duplicate while preserving order.
+    return list(dict.fromkeys(phrases))
 
 
 def _word_in(text, word):
@@ -140,12 +165,14 @@ def _word_in(text, word):
 
 
 def _find_object(text, objects):
-    words = text.replace(" ", "_")
+    # Longest spoken name first, so "shochu bottle" wins over "bottle"
+    # and "parts cup" wins over "parts".
+    candidates = []
     for obj in objects:
-        if obj in words.split("_") or obj in text.split():
-            return obj
-    for obj in objects:
-        if obj in text:
+        for spoken in spoken_object_names(obj):
+            candidates.append((len(spoken), spoken, obj))
+    for _, spoken, obj in sorted(candidates, reverse=True):
+        if text == spoken or text.endswith(f" {spoken}"):
             return obj
     for alias, real in _OBJECT_ALIASES.items():
         if alias in text.split() and real in objects:
@@ -225,6 +252,17 @@ def parse_command(text, bit_mm=DEFAULT_BIT_MM, place_words=(),
 
     if any(w in words for w in ["stop", "freeze"]):
         return {"action": "stop"}
+
+    if text in ("yes", "confirm"):
+        return {"action": "confirm"}
+    if text in ("no", "cancel"):
+        return {"action": "cancel"}
+    if text in ("take a photo", "take photo", "photo", "camera test"):
+        return {"action": "photo"}
+    if words[:1] == ["motion"] and len(words) > 1:
+        if words[1] in ("scurve", "sine", "smootherstep"):
+            return {"action": "motion", "profile": words[1]}
+        return None
 
     if words[:1] == ["personality"] and len(words) > 1:
         if words[1] in ("off", "work", "alive", "lively"):
@@ -319,13 +357,16 @@ def parse_command(text, bit_mm=DEFAULT_BIT_MM, place_words=(),
     if "less" in words:
         return {"action": "less"}
 
-    for name in procedures:
-        if name in words:
-            return {"action": "procedure", "name": name}
+    # Exact matches only: "take a photo" must not trigger the "take"
+    # procedure merely because it contains the word take.
+    if text in procedures:
+        return {"action": "procedure", "name": text}
+    if words[:1] == ["procedure"] and len(words) == 2 \
+            and words[1] in procedures:
+        return {"action": "procedure", "name": words[1]}
 
-    for name in SEQUENCE_NAMES:
-        if name in words:
-            return {"action": "sequence", "name": name}
+    if text in SEQUENCE_NAMES:
+        return {"action": "sequence", "name": text}
 
     nudge = _parse_nudge(text, bit_mm)
     if nudge is not None:

@@ -9,11 +9,12 @@ import pytest
 from feedback import EVENT_TUNES, LIVELY_EVENT_TUNES, Feedback
 from idle import IdlePersonality
 from kinematics import Kinematics
-from main import Context, execute, parse_cli
-from robot import Robot
+from main import Context, SafetyMonitor, execute, parse_cli
+from robot import MotionStoppedError, Robot, motion_ease, validate_config
 from safety import DisarmedError
 from sounds import ArcBuzzer
-from voice_parser import parse_command
+from voice_control import _result_confidence
+from voice_parser import build_grammar, parse_command
 
 EXPECTED_GPIO = {
     "base": 23,
@@ -122,6 +123,103 @@ def test_ramped_move_lands_on_target(armed_robot):
     assert servo.history[-1] == 30
 
 
+def test_motion_profiles_are_monotonic_and_land_exactly():
+    for profile in ("scurve", "sine", "smootherstep"):
+        values = [
+            motion_ease(profile, elapsed, 1.0, 0.227, 0.179)
+            for elapsed in [i / 50 for i in range(51)]
+        ]
+        assert values[0] == 0
+        assert values[-1] == 1
+        assert all(b >= a for a, b in zip(values, values[1:]))
+
+
+def test_scurve_gets_moving_sooner_than_smootherstep():
+    # The old smootherstep creeps below servo deadband/backlash at the
+    # ends, then surges. The S-curve should be usefully moving earlier
+    # without giving up a smooth start or stop.
+    elapsed = 0.1
+    duration = 0.65
+    scurve = motion_ease("scurve", elapsed, duration, 0.227, 0.179)
+    smootherstep = motion_ease("smootherstep", elapsed, duration)
+    assert scurve > smootherstep * 1.5
+
+
+def test_scurve_plan_uses_velocity_and_acceleration_limits(armed_robot):
+    duration, accel_time, decel_time = armed_robot._motion_plan(
+        60, profile="scurve")
+    # 60 degrees should cruise briefly at the configured peak velocity
+    # rather than taking the legacy 60/90 = 0.667 s average-speed pace.
+    assert 0.45 < duration < 0.60
+    assert accel_time == pytest.approx(0.227, abs=0.01)
+    assert decel_time == pytest.approx(0.179, abs=0.01)
+
+    short_duration, short_accel, short_decel = armed_robot._motion_plan(
+        10, profile="scurve")
+    assert short_duration < duration
+    assert short_accel < accel_time
+    assert short_decel < decel_time
+
+
+def test_motion_profile_can_be_switched_for_ab_testing(armed_robot):
+    assert armed_robot.motion_profile == "scurve"
+    armed_robot.set_motion_profile("smootherstep")
+    armed_robot.move_joint("base", 20)
+    assert armed_robot.get_current_angles()["base"] == 20
+    with pytest.raises(ValueError):
+        armed_robot.set_motion_profile("teleport")
+
+
+def test_motion_limits_can_be_tuned_at_runtime(armed_robot):
+    armed_robot.set_motion_limits(
+        max_velocity=180, max_acceleration=1200,
+        max_deceleration=1600)
+    assert armed_robot.max_velocity == 180
+    assert armed_robot.accel_time == pytest.approx(
+        1.512 * 180 / 1200)
+    assert "180 deg/s" in armed_robot.motion_report()
+    with pytest.raises(ValueError):
+        armed_robot.set_motion_limits(max_velocity=9999)
+
+
+def test_cooperative_stop_holds_position_mid_move(armed_robot):
+    servo = armed_robot.joints["base"].servo
+    original_setter = type(servo).angle.fset
+    calls = {"count": 0}
+
+    def stopping_setter(self, value):
+        original_setter(self, value)
+        calls["count"] += 1
+        if calls["count"] == 6:
+            armed_robot.request_stop()
+
+    type(servo).angle = property(type(servo).angle.fget, stopping_setter)
+    try:
+        with pytest.raises(MotionStoppedError):
+            armed_robot.move_joint("base", 60)
+    finally:
+        type(servo).angle = property(
+            type(servo).angle.fget, original_setter)
+
+    assert 0 < armed_robot.get_current_angles()["base"] < 60
+    assert armed_robot.last_motion_stats["stopped"] is True
+    armed_robot.clear_stop()
+    armed_robot.move_joint("base", 10)
+    assert armed_robot.get_current_angles()["base"] == 10
+
+
+def test_config_validation_rejects_duplicate_pins_and_bad_poses(config):
+    bad = copy.deepcopy(config)
+    bad["joints"]["elbow"]["pin"] = bad["joints"]["shoulder"]["pin"]
+    with pytest.raises(ValueError, match="share GPIO"):
+        validate_config(bad)
+
+    bad = copy.deepcopy(config)
+    bad["poses"]["home"]["shoulder"] = 999
+    with pytest.raises(ValueError, match="outside"):
+        validate_config(bad)
+
+
 # -- arm / disarm ---------------------------------------------------------
 
 
@@ -175,16 +273,17 @@ def test_grasp_steps_in_small_increments(armed_robot):
     steps = servo.history
     assert len(steps) > 3  # stepped, not one jump
     diffs = [b - a for a, b in zip([-58] + steps[:-1], steps)]
-    assert all(0 < d <= armed_robot.grasp_step_deg + 1e-9 for d in diffs)
+    # Gentle S-curve samples, not 4-degree target jumps.
+    assert all(0 <= d <= 2.0 for d in diffs)
+    assert any(d > 0 for d in diffs)
 
 
 def test_grasp_refuses_angle_past_loosely_closed(robot):
     cfg = copy.deepcopy(robot.config)
     cfg["objects"]["pen"]["grasp_angle"] = 20  # the old ARC_Grok close
-    bad = Robot(config=cfg, sim=True)
-    bad.arm()
+    # Config validation now refuses this before any servo is created.
     with pytest.raises(ValueError):
-        bad.grasp("pen")
+        Robot(config=cfg, sim=True)
 
 
 # -- grip hold timeout ------------------------------------------------------
@@ -447,6 +546,16 @@ def test_personality_voice_and_cli_commands(config, robot, tmp_path):
     assert parse_cli("personality lively", ctx) == {
         "action": "personality", "mode": "lively"}
     assert parse_cli("personality", ctx) == {"action": "personality"}
+    assert parse_cli("motion", ctx) == {"action": "motion"}
+    assert parse_cli("motion scurve", ctx) == {
+        "action": "motion", "profile": "scurve"}
+    assert parse_cli("motion smootherstep", ctx) == {
+        "action": "motion", "profile": "smootherstep"}
+    assert parse_cli("motion speed 180", ctx) == {
+        "action": "motion", "limit": "max_velocity", "value": 180.0}
+    assert parse_cli("motion accel 1200", ctx) == {
+        "action": "motion", "limit": "max_acceleration", "value": 1200.0}
+    assert parse_cli("help", ctx) == {"action": "help"}
     assert parse_cli("focus", ctx) == {"action": "focus", "on": True}
     assert parse_cli("relax", ctx) == {"action": "focus", "on": False}
 
@@ -558,24 +667,24 @@ def test_lively_idle_escalates_and_restores_home(config, armed_robot, clock):
     buzzer, feedback, idle = _idle_setup(config, armed_robot, clock)
     home = armed_robot.get_current_angles()
 
-    clock.advance(299)
+    clock.advance(179)
     assert idle.tick() is None
     clock.advance(1)
     assert idle.tick() == 1
     assert armed_robot.get_current_angles() == home
     assert buzzer.played == ["r2_curious"]
 
-    clock.advance(600)
+    clock.advance(420)
     assert idle.tick() == 2
     assert armed_robot.get_current_angles() == home
 
-    clock.advance(900)
+    clock.advance(600)
     assert idle.tick() == 3
     assert armed_robot.get_current_angles() == home
     assert buzzer.played[-1] == "r2_unsure"  # bored question
 
     # No repeat until the polite bored-repeat interval.
-    clock.advance(1799)
+    clock.advance(1199)
     assert idle.tick() is None
     clock.advance(1)
     assert idle.tick() == 3
@@ -635,3 +744,83 @@ def test_idle_cli_commands(config, robot, tmp_path):
     assert parse_cli("idle test", ctx) == {"action": "idle", "stage": 1}
     assert parse_cli("idle curious", ctx) == {"action": "idle", "stage": 2}
     assert parse_cli("idle bored", ctx) == {"action": "idle", "stage": 3}
+
+
+def test_safety_monitor_eases_grip_without_another_command(
+        config, armed_robot, tmp_path):
+    from bench import BenchAssistant
+    from behaviors import NudgeMemory
+    from places import PlaceBook
+
+    places = PlaceBook(path=str(tmp_path / "places.json"))
+    ctx = Context(
+        armed_robot,
+        Kinematics(config),
+        places,
+        BenchAssistant(armed_robot, places),
+        NudgeMemory(),
+        ArcBuzzer(config, sim=True),
+    )
+    armed_robot.open_gripper()
+    armed_robot.grasp("pen")
+    armed_robot.safety._grip_since -= 61
+    monitor = SafetyMonitor(ctx, interval_s=0.01)
+    assert monitor.check_once() == "ease_off"
+    assert armed_robot.holding_object is None
+
+
+def test_voice_spoken_object_names_and_camera_phrases(config):
+    objects = list(config["objects"])
+    procedures = list(config["procedures"])
+    grammar = build_grammar(
+        config["voice"]["place_words"], procedures, objects)
+    assert "fetch shochu bottle" in grammar
+    assert "fetch shochu_bottle" not in grammar
+    assert "volume quiet" in grammar
+    assert parse_command(
+        "fetch shochu bottle", objects=objects,
+        procedures=procedures) == {
+            "action": "fetch", "object": "shochu_bottle"}
+    assert parse_command(
+        "take a photo", objects=objects,
+        procedures=procedures) == {"action": "photo"}
+    assert parse_command(
+        "take", objects=objects,
+        procedures=procedures) == {"action": "procedure", "name": "take"}
+    assert parse_command("motion scurve") == {
+        "action": "motion", "profile": "scurve"}
+
+
+def test_voice_result_confidence_average():
+    result = {"result": [{"conf": 0.8}, {"conf": 0.6}, {"word": "x"}]}
+    assert _result_confidence(result) == pytest.approx(0.7)
+    assert _result_confidence({}) is None
+
+
+def test_camera_capture_uses_ffmpeg_when_available(tmp_path, monkeypatch):
+    import camera
+
+    def fake_run(command, **kwargs):
+        path = command[-1]
+        with open(path, "wb") as f:
+            f.write(b"jpeg")
+        return type("Result", (), {
+            "returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(camera.shutil, "which", lambda name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(camera.subprocess, "run", fake_run)
+    path = camera.capture_photo(
+        {"camera": {"output_dir": str(tmp_path)}})
+    assert path.exists()
+    assert path.read_bytes() == b"jpeg"
+
+
+def test_place_book_save_is_atomic(tmp_path):
+    from places import PlaceBook
+
+    path = tmp_path / "places.json"
+    places = PlaceBook(path=str(path))
+    assert places.remember("torch", {"base": 10, "shoulder": -30})
+    assert path.exists()
+    assert not (tmp_path / "places.json.tmp").exists()
+    assert PlaceBook(path=str(path)).get("torch")["joints"]["base"] == 10

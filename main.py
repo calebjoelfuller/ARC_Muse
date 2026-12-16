@@ -27,28 +27,38 @@ Commands:
   procedure <name>      take / give / ...
   beep [tune]           ready / heard / understood / done / unsure / ...
   personality <mode>    off / work / alive / lively (bare = report)
+  motion [profile]      scurve / sine / smootherstep (bare = report)
+  motion speed|accel|decel <value>   tune S-curve limits at runtime
+  stop                  hold position (Ctrl-C once also stops motion)
   idle [test|bored]     lively idle report / force a test behaviour
   focus / relax         suppress / restore routine personality feedback
   sound on|off          buzzer on/off (mute keeps the volume setting)
   volume [0..1|up|down|quiet|normal|loud|off]   buzzer volume (bare = report)
   status                joint angles + grip xyz (kinematics)
+  help                  show this command list again
   parse <text>          test the voice parser on a phrase, no motion
   voice                 enter voice mode (needs requirements-voice.txt)
+  voice test            microphone diagnostic, no motion
+  voice devices         list microphone input devices
+  photo / camera test   capture one webcam still
   quit                  rest (if armed), detach, exit
 """
 
 import argparse
+import signal
 import sys
 import threading
+import time
 from time import sleep
 
 from behaviors import NudgeMemory, play_procedure, play_sequence
 from bench import BenchAssistant
+from camera import capture_photo, list_cameras
 from feedback import Feedback
 from idle import IdlePersonality
 from kinematics import Kinematics
 from places import PlaceBook
-from robot import DisarmedError, Robot
+from robot import DisarmedError, MotionStoppedError, Robot
 from sounds import ArcBuzzer
 from voice_parser import parse_command
 
@@ -148,6 +158,10 @@ def execute(ctx, cmd, nested=False, source="keyboard"):
         "remember", "forget",
     }
     try:
+        if not nested and action != "stop":
+            # A fresh top-level command supersedes an earlier stop
+            # request made while ARC was idle.
+            robot.clear_stop()
         if not nested and (
                 action in understood_before
                 or (action in short_motion and (
@@ -163,6 +177,7 @@ def execute(ctx, cmd, nested=False, source="keyboard"):
         elif action == "quit":
             pass  # handled by the loops (they must break)
         elif action == "stop":
+            robot.request_stop()
             print("Holding position. (Grip timeout still applies.)")
             feedback(ctx, "stopped")
         elif action == "home":
@@ -263,6 +278,15 @@ def execute(ctx, cmd, nested=False, source="keyboard"):
             print(ctx.feedback.report())
             if mode and mode != "off":
                 feedback(ctx, "done")
+        elif action == "motion":
+            profile = cmd.get("profile")
+            if profile:
+                robot.set_motion_profile(profile)
+            if cmd.get("limit"):
+                robot.set_motion_limits(**{cmd["limit"]: cmd["value"]})
+            print(robot.motion_report())
+            if profile or cmd.get("limit"):
+                feedback(ctx, "done")
         elif action == "focus":
             ctx.feedback.set_focus(cmd.get("on", True))
             print(ctx.feedback.report())
@@ -307,6 +331,19 @@ def execute(ctx, cmd, nested=False, source="keyboard"):
                         feedback(ctx, "unsure", force=True)
             else:
                 sound._report()
+        elif action == "help":
+            print("Commands:" + HELP)
+            feedback(ctx, "understood")
+        elif action == "photo":
+            path = capture_photo(robot.config)
+            print(f"Photo saved: {path}")
+            cameras = list_cameras()
+            if cameras:
+                print(f"Camera devices: {', '.join(cameras)}")
+            feedback(ctx, "done")
+        elif action in ("confirm", "cancel"):
+            print("Nothing is waiting for confirmation.")
+            feedback(ctx, "unsure")
         elif action == "status":
             print(robot.status())
             print(ctx.kin.format_xyz(robot.get_current_angles()))
@@ -316,6 +353,10 @@ def execute(ctx, cmd, nested=False, source="keyboard"):
         else:
             print(f"Unknown action: {action}")
             feedback(ctx, "unsure")
+    except MotionStoppedError as e:
+        print(str(e))
+        feedback(ctx, "stopped")
+        robot.clear_stop()
     except (DisarmedError, ValueError) as e:
         # Understood, but refused by a safety limit, disarmed state or
         # invalid value. Keep the CLI alive.
@@ -352,6 +393,10 @@ def parse_cli(raw, ctx):
         return {"action": "sleep"}
     if cmd in ("stop", "freeze"):
         return {"action": "stop"}
+    if cmd in ("help", "?"):
+        return {"action": "help"}
+    if cmd == "photo" or raw == "camera test":
+        return {"action": "photo"}
     if cmd == "status":
         return {"action": "status"}
     if cmd == "xyz":
@@ -371,6 +416,28 @@ def parse_cli(raw, ctx):
         if parts[1] in ("off", "work", "alive", "lively"):
             return {"action": "personality", "mode": parts[1]}
         print("Usage: personality [off|work|alive|lively]")
+        return None
+    if cmd == "motion":
+        if len(parts) == 1:
+            return {"action": "motion"}
+        if parts[1] in ("scurve", "sine", "smootherstep"):
+            return {"action": "motion", "profile": parts[1]}
+        limits = {
+            "speed": "max_velocity",
+            "accel": "max_acceleration",
+            "decel": "max_deceleration",
+        }
+        if parts[1] in limits and len(parts) == 3:
+            try:
+                return {
+                    "action": "motion",
+                    "limit": limits[parts[1]],
+                    "value": float(parts[2]),
+                }
+            except ValueError:
+                pass
+        print("Usage: motion [scurve|sine|smootherstep|"
+              "speed <deg/s>|accel <deg/s^2>|decel <deg/s^2>]")
         return None
     if cmd == "focus":
         return {"action": "focus", "on": True}
@@ -481,6 +548,47 @@ def safety_feedback(ctx):
     return verdict
 
 
+class SafetyMonitor:
+    """Background grip-timeout/current checks.
+
+    Without this, the 45s warn / 60s ease-off only happened when Caleb
+    typed another command. Holding an object while doing nothing is
+    exactly when the backup fuse matters.
+    """
+
+    def __init__(self, ctx, interval_s=1.0):
+        self.ctx = ctx
+        self.interval_s = float(interval_s)
+        self._stop = threading.Event()
+        self._thread = None
+
+    def check_once(self):
+        with self.ctx.lock:
+            return safety_feedback(self.ctx)
+
+    def start(self):
+        if self._thread is not None and self._thread.is_alive():
+            return self._thread
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._run, daemon=True, name="arc-safety-monitor")
+        self._thread.start()
+        return self._thread
+
+    def _run(self):
+        while not self._stop.wait(self.interval_s):
+            try:
+                self.check_once()
+            except Exception as e:
+                print(f"[safety] monitor error: {e}")
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+            self._thread = None
+
+
 def keyboard_loop(ctx):
     print("\nARC_Muse control. ARC is DISARMED - type 'wake' to arm it.")
     print("Commands:" + HELP)
@@ -495,6 +603,24 @@ def keyboard_loop(ctx):
         if raw == "voice":
             voice_loop(ctx)
             continue
+        if raw == "voice test":
+            voice_loop(ctx, diagnostic=True)
+            continue
+        if raw == "voice devices":
+            try:
+                from voice_control import list_input_devices
+                devices = list_input_devices()
+                if devices:
+                    for device in devices:
+                        print(
+                            f"{device['index']}: {device['name']} "
+                            f"({device['channels']} ch, "
+                            f"{device['sample_rate']} Hz)")
+                else:
+                    print("No microphone input devices found.")
+            except Exception as e:
+                print(f"Voice devices unavailable: {e}")
+            continue
         cmd = parse_cli(raw, ctx)
         with ctx.lock:
             if cmd is not None:
@@ -506,30 +632,51 @@ def keyboard_loop(ctx):
             ctx.idle.note_activity()
 
 
-def voice_loop(ctx):
+def voice_loop(ctx, diagnostic=False):
     try:
         from voice_control import VoiceController
         voice = VoiceController(ctx.robot.config)
     except Exception as e:
         print(f"Voice unavailable: {e}")
         return
-    print("Voice mode. Say a command ('quit' exits voice mode).")
+    if diagnostic:
+        print("Voice test: no motion will run. "
+              "Say commands, then 'quit' to exit.")
+    else:
+        print("Voice mode. Say a command ('quit' exits voice mode).")
     feedback(ctx, "ready")
     try:
         while True:
-            text = voice.listen_once()
+            heard = voice.listen_result()
+            text = heard.get("text")
+            if diagnostic:
+                confidence = heard.get("confidence")
+                confidence_text = (
+                    f"{confidence:.2f}" if confidence is not None
+                    else "n/a")
+                print(
+                    f"Mic level {heard.get('level_dbfs', -90):.0f} dBFS, "
+                    f"peak {heard.get('peak_dbfs', -90):.0f} dBFS, "
+                    f"confidence {confidence_text}")
             if not text:
+                if diagnostic:
+                    print("No phrase recognised.")
+                    feedback(ctx, "unsure")
                 continue
             ctx.idle.note_activity()
             feedback(ctx, "heard")
             cmd = parse_command(
                 text, bit_mm=voice.bit_mm, place_words=voice.place_words,
                 procedures=voice.procedures, objects=voice.objects)
+            if diagnostic:
+                print(f"Parsed: {cmd}")
             if cmd is None:
                 feedback(ctx, "unsure")
                 continue
             if cmd.get("action") == "quit":
                 break
+            if diagnostic:
+                continue
             with ctx.lock:
                 execute(ctx, cmd, source="voice")
                 safety_feedback(ctx)
@@ -572,12 +719,31 @@ def main(argv=None):
     print("If it isn't, move it there by hand (power off) before waking.")
     print("Wake arms it and rises to HOME (basic alert).")
 
+    # Ctrl-C once = cooperative stop/hold. Ctrl-C twice quickly =
+    # interrupt the program, whose shutdown path then rests/detaches.
+    last_interrupt = [0.0]
+
+    def handle_interrupt(signum, frame):
+        now = time.monotonic()
+        if now - last_interrupt[0] < 2.0:
+            raise KeyboardInterrupt
+        last_interrupt[0] = now
+        robot.request_stop()
+        print("\nStop requested - ARC will hold position. "
+              "Type 'quit' to rest and exit, or Ctrl-C again to interrupt.")
+
+    signal.signal(signal.SIGINT, handle_interrupt)
+
+    safety_monitor = SafetyMonitor(ctx)
     ctx.idle.start(lock=ctx.lock)
+    safety_monitor.start()
     try:
         keyboard_loop(ctx)
     except KeyboardInterrupt:
         print("\nInterrupted.")
+        robot.clear_stop()
     finally:
+        safety_monitor.stop()
         ctx.idle.stop()
         # Quit path: rest (only if armed - shutdown handles that),
         # then detach, as the GPT version did.
