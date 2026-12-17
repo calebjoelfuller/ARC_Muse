@@ -125,8 +125,14 @@ voice           # live voice control
 `config.json` → `voice.input_device_name` can select a microphone by
 name fragment (default `Microsoft`, for Caleb's webcam); set
 `voice.input_device` to an index to override it. Voice mode is a
-constrained offline grammar, not free-form speech. There is no wake
-word yet, and spoken stop cannot interrupt a move already executing.
+constrained offline grammar, not free-form speech. Grammar phrases use
+only words in the small Vosk lexicon — for example "fetch bottle"
+rather than "fetch shochu bottle", and "sound on" rather than
+"unmute" — so Vosk does not spam vocabulary warnings. Bare directions
+("up", "forward") mean one standard nudge, joint angles are available
+every five degrees, and common synonyms/politeness variants are
+recognised. There is no wake word yet, and spoken stop cannot
+interrupt a move already executing.
 
 Optional webcam stills use ffmpeg/V4L2 if installed, otherwise OpenCV:
 

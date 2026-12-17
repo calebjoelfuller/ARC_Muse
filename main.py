@@ -665,6 +665,9 @@ def voice_loop(ctx, diagnostic=False):
                 confidence_text = (
                     f"{confidence:.2f}" if confidence is not None
                     else "n/a")
+                min_confidence = heard.get("min_confidence")
+                if min_confidence is not None:
+                    confidence_text += f" (min {min_confidence:.2f})"
                 print(
                     f"Mic level {heard.get('level_dbfs', -90):.0f} dBFS, "
                     f"peak {heard.get('peak_dbfs', -90):.0f} dBFS, "

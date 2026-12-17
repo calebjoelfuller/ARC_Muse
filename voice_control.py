@@ -145,13 +145,17 @@ def _saved_place_names(path="places.json"):
     return []
 
 
-def _result_confidence(result):
-    """Average Vosk word confidence, or None if unavailable."""
+def _result_confidences(result):
     words = result.get("result") or []
-    confidences = [
+    return [
         float(word["conf"]) for word in words
         if isinstance(word, dict) and "conf" in word
     ]
+
+
+def _result_confidence(result):
+    """Average Vosk word confidence, or None if unavailable."""
+    confidences = _result_confidences(result)
     if not confidences:
         return None
     return sum(confidences) / len(confidences)
@@ -250,7 +254,23 @@ class VoiceController:
             self.p.terminate()
             raise RuntimeError("Could not open any microphone sample rate")
         self.stream.start_stream()
+        self._recognizer = self._make_recognizer()
         print("Voice controller ready.")
+
+    def _make_recognizer(self):
+        """Build the grammar recogniser once, not once per utterance.
+
+        Rebuilding it for every command was slow and repeated Vosk's
+        vocabulary warnings on every listen. Native stderr is also
+        suppressed during construction as a belt-and-braces measure;
+        grammar phrases should use only words in the model lexicon.
+        """
+        with _suppress_native_stderr():
+            recognizer = self._recognizer_cls(
+                self.model, 16000, json.dumps(self.grammar))
+        if hasattr(recognizer, "SetWords"):
+            recognizer.SetWords(True)
+        return recognizer
 
     def _choose_input_device(self, voice):
         """Choose by configured index or case-insensitive name fragment."""
@@ -278,6 +298,7 @@ class VoiceController:
         self.place_words.append(name)
         self.grammar = build_grammar(
             self.place_words, self.procedures, self.objects)
+        self._recognizer = self._make_recognizer()
 
     def listen_result(self, timeout=6):
         """Return transcript plus confidence and microphone level.
@@ -287,10 +308,9 @@ class VoiceController:
         """
         print("Speak a command...")
         start = time.time()
-        rec = self._recognizer_cls(
-            self.model, 16000, json.dumps(self.grammar))
-        if hasattr(rec, "SetWords"):
-            rec.SetWords(True)
+        rec = self._recognizer
+        if hasattr(rec, "Reset"):
+            rec.Reset()
         np = self._np
         peak = 0.0
         square_sum = 0.0
@@ -303,9 +323,11 @@ class VoiceController:
             level = 20 * math.log10(rms / 32768.0) if rms > 0 else -90.0
             peak_db = 20 * math.log10(peak / 32768.0) \
                 if peak > 0 else -90.0
+            confidences = _result_confidences(result)
             return {
                 "text": text or None,
                 "confidence": _result_confidence(result),
+                "min_confidence": min(confidences) if confidences else None,
                 "level_dbfs": level,
                 "peak_dbfs": peak_db,
             }

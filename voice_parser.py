@@ -30,6 +30,49 @@ NUMBER_WORDS = {
     "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
 }
 
+ONES_WORDS = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9,
+}
+TEEN_WORDS = {
+    "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13,
+    "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17,
+    "eighteen": 18, "nineteen": 19,
+}
+TENS_WORDS = {
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+
+
+def number_phrase(value):
+    """Spoken phrase for an integer from 0 to 99."""
+    value = int(value)
+    if value < 10:
+        return next(w for w, n in ONES_WORDS.items() if n == value)
+    if value < 20:
+        return next(w for w, n in TEEN_WORDS.items() if n == value)
+    tens, ones = divmod(value, 10)
+    tens_word = next(w for w, n in TENS_WORDS.items() if n == tens * 10)
+    if ones == 0:
+        return tens_word
+    ones_word = next(w for w, n in ONES_WORDS.items() if n == ones)
+    return f"{tens_word} {ones_word}"
+
+
+def parse_number_words(words):
+    """Parse a 0-99 number from the end of a word list, or None."""
+    if not words:
+        return None
+    if len(words) >= 2 and words[-2] in TENS_WORDS \
+            and words[-1] in ONES_WORDS and words[-1] != "zero":
+        return TENS_WORDS[words[-2]] + ONES_WORDS[words[-1]]
+    last = words[-1]
+    for table in (ONES_WORDS, TEEN_WORDS, TENS_WORDS):
+        if last in table:
+            return table[last]
+    return None
+
 COUNT_WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
     "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
@@ -66,12 +109,21 @@ DEFAULT_OBJECTS = ("pen", "screwdriver", "pliers", "parts_cup", "parts")
 
 _OBJECT_ALIASES = {"parts": "parts_cup", "partscup": "parts_cup"}
 
-# Config keys are identifiers, not things a human says. Grammar phrases
-# must use spoken names: "fetch shochu bottle", never
-# "fetch shochu_bottle".
+# Config keys are identifiers, not things a human says. Parser aliases
+# can be broader than Vosk grammar names: the small model's lexicon
+# does not contain "shochu", so putting it in the grammar only produces
+# repeated vocabulary warnings and Vosk ignores the word. The spoken
+# grammar therefore uses "bottle"; the parser still accepts the full
+# "shochu bottle" if another recogniser ever supplies it.
 _OBJECT_SPOKEN_NAMES = {
     "parts_cup": ("parts cup", "parts"),
+    "screwdriver": ("screwdriver", "screw driver"),
     "shochu_bottle": ("shochu bottle", "bottle"),
+}
+_OBJECT_GRAMMAR_NAMES = {
+    "parts_cup": ("parts cup", "parts"),
+    "screwdriver": ("screwdriver", "screw driver"),
+    "shochu_bottle": ("bottle",),
 }
 
 
@@ -83,15 +135,21 @@ def spoken_object_names(object_name):
     return tuple(names)
 
 
+def grammar_object_names(object_name):
+    if object_name in _OBJECT_GRAMMAR_NAMES:
+        return _OBJECT_GRAMMAR_NAMES[object_name]
+    return (str(object_name).replace("_", " "),)
+
+
 def _base_phrases(objects=()):
     phrases = [
-        "home", "rest", "fold", "stretch",
+        "home", "go home", "come here", "rest", "fold", "stretch",
         "quit", "exit", "shutdown",
-        "wake", "arm", "sleep", "disarm",
-        "more", "less",
+        "wake", "wake up", "arm", "sleep", "go to sleep", "disarm",
+        "more", "less", "again", "status", "report",
         "open", "open gripper", "close", "close gripper",
-        "release", "let go", "return", "hold",
-        "stop", "freeze",
+        "release", "let go", "put it down", "return", "hold",
+        "stop", "freeze", "halt",
         "reset", "default",
         "places",
         "personality off", "personality work",
@@ -99,30 +157,41 @@ def _base_phrases(objects=()):
         "focus", "relax",
         "volume quiet", "volume normal", "volume loud",
         "volume up", "volume down", "quieter", "louder",
-        "mute", "unmute", "sound on", "sound off",
+        "be quiet", "speak up",
+        # "unmute" is not in the small Vosk lexicon; "sound on" is.
+        "mute", "sound on", "sound off",
         "motion full", "motion smooth", "motion raw",
+        "full power", "gentle", "slow down",
         "yes", "no", "confirm", "cancel",
         "take a photo", "take photo", "photo", "camera test",
+        "look at me",
     ] + list(SEQUENCE_NAMES)
 
     for obj in objects:
-        for spoken in spoken_object_names(obj):
+        for spoken in grammar_object_names(obj):
             phrases.append(f"fetch {spoken}")
             phrases.append(f"grasp {spoken}")
             phrases.append(f"grab {spoken}")
             phrases.append(f"get the {spoken}")
             phrases.append(f"fetch the {spoken}")
+            phrases.append(f"bring me the {spoken}")
+            phrases.append(f"pick up the {spoken}")
+            phrases.append(f"take the {spoken}")
 
     signs = ["", "minus ", "negative "]
     for names in JOINT_VOICE_NAMES.values():
         for name in names:
             for sign in signs:
-                for num in NUMBER_WORDS:
-                    if sign and num == "zero":
+                # Every five degrees: useful precision without making
+                # the grammar so large that similar numbers confuse it.
+                for value in range(0, 91, 5):
+                    if sign and value == 0:
                         continue
-                    phrases.append(f"{name} {sign}{num}".strip())
+                    phrases.append(
+                        f"{name} {sign}{number_phrase(value)}".strip())
 
     for direction in DIR_GRAMMAR:
+        phrases.append(direction)
         phrases.append(f"{direction} a bit")
         phrases.append(f"{direction} a centimetre")
         phrases.append(f"{direction} a centimeter")
@@ -142,6 +211,13 @@ def _base_phrases(objects=()):
 def build_grammar(place_words=(), procedures=(), objects=()):
     """Full Vosk grammar phrase list for the given vocabulary."""
     phrases = _base_phrases(objects)
+    # Polite variants for common commands. Generating "please" before
+    # every phrase would bloat/confuse the grammar for little gain.
+    for phrase in (
+            "wake", "wake up", "sleep", "home", "stop", "open",
+            "release", "return", "hold", "take a photo", "look at me"):
+        phrases.append(f"please {phrase}")
+        phrases.append(f"{phrase} please")
     for name in place_words:
         name = str(name).strip().lower()
         if not name:
@@ -192,7 +268,10 @@ def _parse_nudge(text, bit_mm):
         return None
 
     mm = None
-    if "bit" in text:
+    if text in CARTESIAN_DIRS:
+        # Bare "up" / "forward" means one standard nudge.
+        mm = bit_mm
+    elif "bit" in text:
         mm = bit_mm
     elif any(unit in text for unit in CM_UNITS):
         count = 1
@@ -236,6 +315,15 @@ def parse_command(text, bit_mm=DEFAULT_BIT_MM, place_words=(),
         return None
 
     text = text.lower().strip()
+    # Natural-speech filler that does not change the command.
+    for prefix in (
+            "can you ", "could you ", "would you ", "please ",
+            "hey arc ", "arc ", "robot "):
+        if text.startswith(prefix):
+            text = text[len(prefix):].strip()
+            break
+    if text.endswith(" please"):
+        text = text[:-len(" please")].strip()
     words = text.split()
     place_words = set(place_words)
     procedures = set(procedures)
@@ -250,8 +338,20 @@ def parse_command(text, bit_mm=DEFAULT_BIT_MM, place_words=(),
     if any(w in words for w in ["sleep", "disarm"]):
         return {"action": "sleep"}
 
-    if any(w in words for w in ["stop", "freeze"]):
+    if any(w in words for w in ["stop", "freeze", "halt"]):
         return {"action": "stop"}
+    if text in ("status", "report"):
+        return {"action": "status"}
+    if text == "look at me":
+        return {"action": "sequence", "name": "point"}
+    if text in ("full power",):
+        return {"action": "motion", "profile": "full"}
+    if text in ("gentle", "slow down"):
+        return {"action": "motion", "profile": "smooth"}
+    if text == "be quiet":
+        return {"action": "sound", "on": False}
+    if text == "speak up":
+        return {"action": "volume", "delta": 0.1}
 
     if text in ("yes", "confirm"):
         return {"action": "confirm"}
@@ -279,11 +379,12 @@ def parse_command(text, bit_mm=DEFAULT_BIT_MM, place_words=(),
         return {"action": "focus", "on": False}
 
     # Bench assistant: fetch / grasp a named object.
-    if words and words[0] in ("fetch", "get"):
+    if words and words[0] in ("fetch", "get", "bring", "pick", "take"):
         obj = _find_object(text, objects)
         if obj:
             return {"action": "fetch", "object": obj}
-        return None
+        if text not in procedures:
+            return None
 
     if words and words[0] in ("grasp", "grab"):
         obj = _find_object(text, objects)
@@ -294,7 +395,7 @@ def parse_command(text, bit_mm=DEFAULT_BIT_MM, place_words=(),
     if "return" in words:
         return {"action": "return"}
 
-    if "release" in words or text == "let go":
+    if "release" in words or text in ("let go", "put it down"):
         return {"action": "release"}
 
     if "hold" in words:
@@ -333,7 +434,7 @@ def parse_command(text, bit_mm=DEFAULT_BIT_MM, place_words=(),
     if "louder" in words:
         return {"action": "volume", "delta": 0.1}
 
-    if "home" in words:
+    if "home" in words or text == "come here":
         return {"action": "home"}
 
     if any(w in words for w in ["rest", "fold"]):
@@ -354,7 +455,7 @@ def parse_command(text, bit_mm=DEFAULT_BIT_MM, place_words=(),
         # No hard close exists any more - see module docstring.
         return {"action": "grasp_unspecified"}
 
-    if "more" in words:
+    if "more" in words or text == "again":
         return {"action": "more"}
 
     if "less" in words:
@@ -375,12 +476,8 @@ def parse_command(text, bit_mm=DEFAULT_BIT_MM, place_words=(),
     if nudge is not None:
         return nudge
 
-    angle = None
     negative = "minus" in text or "negative" in text
-    for word, val in NUMBER_WORDS.items():
-        if _word_in(text, word):
-            angle = val
-            break
+    angle = parse_number_words(words)
     if angle is None:
         return None
     if negative:

@@ -777,8 +777,12 @@ def test_voice_spoken_object_names_and_camera_phrases(config):
     procedures = list(config["procedures"])
     grammar = build_grammar(
         config["voice"]["place_words"], procedures, objects)
-    assert "fetch shochu bottle" in grammar
-    assert "fetch shochu_bottle" not in grammar
+    # "shochu" and "unmute" are not in the small Vosk lexicon; keeping
+    # them in the grammar only spams vocabulary warnings.
+    assert "fetch bottle" in grammar
+    assert not any("shochu" in phrase for phrase in grammar)
+    assert "unmute" not in grammar
+    assert "sound on" in grammar
     assert "volume quiet" in grammar
     assert parse_command(
         "fetch shochu bottle", objects=objects,
@@ -794,6 +798,24 @@ def test_voice_spoken_object_names_and_camera_phrases(config):
         "action": "motion", "profile": "full"}
     assert parse_command("motion smooth") == {
         "action": "motion", "profile": "smooth"}
+    # Bare directions are one standard nudge, as Caleb expected.
+    assert parse_command("up") == {
+        "action": "nudge", "dx": 0, "dy": 0, "dz": 5}
+    assert parse_command("forward") == {
+        "action": "nudge", "dx": 5, "dy": 0, "dz": 0}
+    # Compound angles and natural synonyms.
+    assert parse_command("base forty five") == {
+        "action": "move", "joint": "base", "angle": 45}
+    assert parse_command("elbow minus fifteen") == {
+        "action": "move", "joint": "elbow", "angle": -15}
+    assert parse_command(
+        "please bring me the bottle", objects=objects) == {
+            "action": "fetch", "object": "shochu_bottle"}
+    assert parse_command("wake up please") == {"action": "wake"}
+    assert parse_command("full power") == {
+        "action": "motion", "profile": "full"}
+    assert parse_command("look at me") == {
+        "action": "sequence", "name": "point"}
 
 
 def test_voice_result_confidence_average():
