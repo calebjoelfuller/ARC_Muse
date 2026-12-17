@@ -16,12 +16,120 @@ and have the Vosk model folder from config.json voice.model_path
 present (vosk-model-small-en-us-0.15, as in ARC_Grok).
 """
 
+import contextlib
 import json
 import math
 import os
+import shutil
 import time
+import urllib.request
+import zipfile
+from pathlib import Path
 
 from voice_parser import DEFAULT_BIT_MM, build_grammar
+
+DEFAULT_MODEL_NAME = "vosk-model-small-en-us-0.15"
+DEFAULT_MODEL_URL = (
+    "https://alphacephei.com/vosk/models/"
+    "vosk-model-small-en-us-0.15.zip")
+
+
+@contextlib.contextmanager
+def _suppress_native_stderr():
+    """Hide ALSA/JACK probing noise from PyAudio's C library.
+
+    The Microsoft LifeCam works through ALSA; PyAudio also probes JACK
+    and prints alarming errors when no JACK server exists. Those lines
+    are not voice failures.
+    """
+    try:
+        saved = os.dup(2)
+        devnull = os.open(os.devnull, os.O_WRONLY)
+    except OSError:
+        yield
+        return
+    try:
+        os.dup2(devnull, 2)
+        yield
+    finally:
+        os.dup2(saved, 2)
+        os.close(devnull)
+        os.close(saved)
+
+
+def _is_valid_model(path):
+    path = Path(path)
+    return (
+        (path / "am" / "final.mdl").is_file()
+        and (path / "conf" / "mfcc.conf").is_file()
+        and (path / "graph").is_dir())
+
+
+def model_candidates(configured_path):
+    """Places ARC_Muse looks for the Vosk model, in order."""
+    configured = Path(str(configured_path or DEFAULT_MODEL_NAME)).expanduser()
+    script_dir = Path(__file__).resolve().parent
+    home = Path.home()
+    candidates = []
+    if configured.is_absolute():
+        candidates.append(configured)
+    else:
+        candidates.extend([
+            Path.cwd() / configured,
+            script_dir / configured,
+            script_dir.parent / configured,
+            home / "ARC Robot" / "ARC_Grok" / configured,
+            home / "ARC_Grok" / configured,
+            home / configured,
+        ])
+    # De-duplicate while preserving order.
+    return list(dict.fromkeys(candidates))
+
+
+def resolve_model_path(configured_path):
+    """Return (valid_model_path_or_None, searched_candidates)."""
+    candidates = model_candidates(configured_path)
+    for candidate in candidates:
+        if _is_valid_model(candidate):
+            return candidate, candidates
+    return None, candidates
+
+
+def setup_voice_model(config):
+    """Find the Vosk model, downloading the small English one if absent."""
+    voice = config.get("voice", {}) or {}
+    configured = voice.get("model_path", DEFAULT_MODEL_NAME)
+    existing, _ = resolve_model_path(configured)
+    if existing is not None:
+        return existing
+
+    configured_path = Path(str(configured)).expanduser()
+    if configured_path.is_absolute():
+        destination = configured_path
+    else:
+        destination = Path(__file__).resolve().parent / configured_path
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    url = str(voice.get("model_url") or DEFAULT_MODEL_URL)
+    archive = destination.parent / f"{destination.name}.zip.part"
+    print(f"Downloading Vosk model (~40 MB) from {url}")
+    try:
+        with urllib.request.urlopen(url, timeout=60) as response, \
+                archive.open("wb") as out:
+            shutil.copyfileobj(response, out, length=1024 * 1024)
+        with zipfile.ZipFile(archive) as bundle:
+            root = destination.parent.resolve()
+            for member in bundle.infolist():
+                target = (root / member.filename).resolve()
+                if root != target and root not in target.parents:
+                    raise RuntimeError(
+                        f"Unsafe path in model archive: {member.filename}")
+            bundle.extractall(root)
+    finally:
+        archive.unlink(missing_ok=True)
+    if not _is_valid_model(destination):
+        raise RuntimeError(
+            f"Downloaded model did not validate at {destination}")
+    return destination
 
 
 def _saved_place_names(path="places.json"):
@@ -57,7 +165,8 @@ def list_input_devices():
         raise RuntimeError(
             f"PyAudio missing ({e}). Install voice dependencies first."
         ) from e
-    audio = pyaudio.PyAudio()
+    with _suppress_native_stderr():
+        audio = pyaudio.PyAudio()
     try:
         devices = []
         for index in range(audio.get_device_count()):
@@ -106,8 +215,18 @@ class VoiceController:
         self.grammar = build_grammar(
             self.place_words, self.procedures, self.objects)
 
+        resolved_model, searched = resolve_model_path(self.model_path)
+        if resolved_model is None:
+            places = "\n".join(f"  - {path}" for path in searched)
+            raise RuntimeError(
+                "Vosk model not found. No reboot needed. Run "
+                "'voice setup' inside ARC to download it, or place "
+                f"{DEFAULT_MODEL_NAME} in one of:\n{places}")
+        self.model_path = str(resolved_model)
+        print(f"Vosk model: {self.model_path}")
         self.model = Model(self.model_path)
-        self.p = pyaudio.PyAudio()
+        with _suppress_native_stderr():
+            self.p = pyaudio.PyAudio()
         self.input_device_index = self._choose_input_device(voice)
         self.stream = None
         self.used_rate = None
@@ -116,9 +235,10 @@ class VoiceController:
                 kwargs = {}
                 if self.input_device_index is not None:
                     kwargs["input_device_index"] = self.input_device_index
-                self.stream = self.p.open(
-                    format=pyaudio.paInt16, channels=1, rate=rate,
-                    input=True, frames_per_buffer=4000, **kwargs)
+                with _suppress_native_stderr():
+                    self.stream = self.p.open(
+                        format=pyaudio.paInt16, channels=1, rate=rate,
+                        input=True, frames_per_buffer=4000, **kwargs)
                 self.used_rate = rate
                 print(f"Microphone opened at {rate} Hz"
                       + (f" (device {self.input_device_index})"

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Start ARC_Muse from the repository directory, wherever this is called from.
+set -e
+cd "$(dirname "$0")"
+exec python3 main.py "$@"

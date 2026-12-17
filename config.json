@@ -138,18 +138,17 @@
     }
   },
   "motion": {
-    "_note": "scurve = smooth quintic velocity ramps with cruise on longer moves. sine and smootherstep retain the legacy deg_per_s average pace for A/B testing via the motion command.",
-    "accel_time_s": 0.227,
-    "decel_time_s": 0.179,
-    "deg_per_s": 90,
+    "_note": "Two modes: smooth = synchronised S-curve with noticeable acceleration/deceleration; full = send target angle straight to each servo. Wake/sleep/idle, gripper, sequences and bench moves always use smooth.",
+    "accel_time_s": 0.302,
+    "decel_time_s": 0.349,
     "grasp_speed_deg_s": 35,
     "gripper_open_speed_deg_s": 90,
-    "max_acceleration_deg_s2": 1500,
-    "max_deceleration_deg_s2": 1900,
+    "max_acceleration_deg_s2": 750,
+    "max_deceleration_deg_s2": 650,
     "max_duration_s": 2.5,
-    "max_velocity_deg_s": 225,
-    "min_duration_s": 0.18,
-    "profile": "scurve",
+    "max_velocity_deg_s": 150,
+    "min_duration_s": 0.28,
+    "profile": "smooth",
     "step_s": 0.02
   },
   "safety": {

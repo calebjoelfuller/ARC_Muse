@@ -13,7 +13,9 @@ from main import Context, SafetyMonitor, execute, parse_cli
 from robot import MotionStoppedError, Robot, motion_ease, validate_config
 from safety import DisarmedError
 from sounds import ArcBuzzer
-from voice_control import _result_confidence
+from voice_control import (
+    _is_valid_model, _result_confidence, resolve_model_path,
+    setup_voice_model)
 from voice_parser import build_grammar, parse_command
 
 EXPECTED_GPIO = {
@@ -123,49 +125,50 @@ def test_ramped_move_lands_on_target(armed_robot):
     assert servo.history[-1] == 30
 
 
-def test_motion_profiles_are_monotonic_and_land_exactly():
-    for profile in ("scurve", "sine", "smootherstep"):
-        values = [
-            motion_ease(profile, elapsed, 1.0, 0.227, 0.179)
-            for elapsed in [i / 50 for i in range(51)]
-        ]
-        assert values[0] == 0
-        assert values[-1] == 1
-        assert all(b >= a for a, b in zip(values, values[1:]))
+def test_smooth_profile_is_monotonic_and_lands_exactly():
+    values = [
+        motion_ease("smooth", elapsed, 1.0, 0.302, 0.349)
+        for elapsed in [i / 50 for i in range(51)]
+    ]
+    assert values[0] == 0
+    assert values[-1] == 1
+    assert all(b >= a for a, b in zip(values, values[1:]))
+    # Old A/B names are aliases for Smooth, not separate modes.
+    assert motion_ease("scurve", 0.5, 1.0, 0.302, 0.349) == \
+        motion_ease("smooth", 0.5, 1.0, 0.302, 0.349)
 
 
-def test_scurve_gets_moving_sooner_than_smootherstep():
-    # The old smootherstep creeps below servo deadband/backlash at the
-    # ends, then surges. The S-curve should be usefully moving earlier
-    # without giving up a smooth start or stop.
-    elapsed = 0.1
-    duration = 0.65
-    scurve = motion_ease("scurve", elapsed, duration, 0.227, 0.179)
-    smootherstep = motion_ease("smootherstep", elapsed, duration)
-    assert scurve > smootherstep * 1.5
-
-
-def test_scurve_plan_uses_velocity_and_acceleration_limits(armed_robot):
+def test_smooth_plan_has_noticeable_acceleration_and_deceleration(
+        armed_robot):
     duration, accel_time, decel_time = armed_robot._motion_plan(
-        60, profile="scurve")
-    # 60 degrees should cruise briefly at the configured peak velocity
-    # rather than taking the legacy 60/90 = 0.667 s average-speed pace.
-    assert 0.45 < duration < 0.60
-    assert accel_time == pytest.approx(0.227, abs=0.01)
-    assert decel_time == pytest.approx(0.179, abs=0.01)
+        60, profile="smooth")
+    # Caleb found the first S-curve barely distinguishable from raw.
+    # Smooth is now slower, with roughly a third of a second spent
+    # accelerating and a third decelerating on a 60-degree move.
+    assert 0.65 < duration < 0.85
+    assert accel_time == pytest.approx(0.302, abs=0.01)
+    assert decel_time == pytest.approx(0.349, abs=0.01)
 
     short_duration, short_accel, short_decel = armed_robot._motion_plan(
-        10, profile="scurve")
+        10, profile="smooth")
     assert short_duration < duration
     assert short_accel < accel_time
     assert short_decel < decel_time
 
 
-def test_motion_profile_can_be_switched_for_ab_testing(armed_robot):
-    assert armed_robot.motion_profile == "scurve"
-    armed_robot.set_motion_profile("smootherstep")
+def test_full_motion_sends_target_straight_to_servo(armed_robot):
+    assert armed_robot.motion_profile == "smooth"
+    armed_robot.set_motion_profile("full")
+    servo = armed_robot.joints["base"].servo
+    before = len(servo.history)
     armed_robot.move_joint("base", 20)
     assert armed_robot.get_current_angles()["base"] == 20
+    assert servo.history[before:] == [20]
+    assert armed_robot.last_motion_stats["duration_s"] == 0
+    # Explicit-duration moves (wake/sleep/idle/gripper) stay Smooth.
+    armed_robot.move_joint("base", 0, duration=0.8)
+    assert len(servo.history) > before + 10
+    assert armed_robot.last_motion_stats["profile"] == "smooth"
     with pytest.raises(ValueError):
         armed_robot.set_motion_profile("teleport")
 
@@ -547,10 +550,10 @@ def test_personality_voice_and_cli_commands(config, robot, tmp_path):
         "action": "personality", "mode": "lively"}
     assert parse_cli("personality", ctx) == {"action": "personality"}
     assert parse_cli("motion", ctx) == {"action": "motion"}
-    assert parse_cli("motion scurve", ctx) == {
-        "action": "motion", "profile": "scurve"}
-    assert parse_cli("motion smootherstep", ctx) == {
-        "action": "motion", "profile": "smootherstep"}
+    assert parse_cli("motion full", ctx) == {
+        "action": "motion", "profile": "full"}
+    assert parse_cli("motion smooth", ctx) == {
+        "action": "motion", "profile": "smooth"}
     assert parse_cli("motion speed 180", ctx) == {
         "action": "motion", "limit": "max_velocity", "value": 180.0}
     assert parse_cli("motion accel 1200", ctx) == {
@@ -787,14 +790,66 @@ def test_voice_spoken_object_names_and_camera_phrases(config):
     assert parse_command(
         "take", objects=objects,
         procedures=procedures) == {"action": "procedure", "name": "take"}
-    assert parse_command("motion scurve") == {
-        "action": "motion", "profile": "scurve"}
+    assert parse_command("motion full") == {
+        "action": "motion", "profile": "full"}
+    assert parse_command("motion smooth") == {
+        "action": "motion", "profile": "smooth"}
 
 
 def test_voice_result_confidence_average():
     result = {"result": [{"conf": 0.8}, {"conf": 0.6}, {"word": "x"}]}
     assert _result_confidence(result) == pytest.approx(0.7)
     assert _result_confidence({}) is None
+
+
+def _make_fake_vosk_model(path):
+    (path / "am").mkdir(parents=True)
+    (path / "conf").mkdir()
+    (path / "graph").mkdir()
+    (path / "am" / "final.mdl").write_bytes(b"model")
+    (path / "conf" / "mfcc.conf").write_text("mfcc")
+    return path
+
+
+def test_voice_model_resolution_rejects_empty_folder(tmp_path):
+    empty = tmp_path / "vosk-model-small-en-us-0.15"
+    empty.mkdir()
+    resolved, searched = resolve_model_path(str(empty))
+    assert resolved is None
+    assert searched == [empty]
+    _make_fake_vosk_model(empty)
+    resolved, _ = resolve_model_path(str(empty))
+    assert resolved == empty
+    assert _is_valid_model(empty)
+
+
+def test_voice_setup_downloads_and_extracts_model(tmp_path, monkeypatch):
+    import io
+    import zipfile
+    import voice_control
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        bundle.writestr("vosk-model-small-en-us-0.15/am/final.mdl", b"m")
+        bundle.writestr("vosk-model-small-en-us-0.15/conf/mfcc.conf", "c")
+        bundle.writestr("vosk-model-small-en-us-0.15/graph/HCLr.fst", b"g")
+    payload = buffer.getvalue()
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    monkeypatch.setattr(
+        voice_control.urllib.request, "urlopen",
+        lambda url, timeout=60: Response(payload))
+    destination = tmp_path / "vosk-model-small-en-us-0.15"
+    result = setup_voice_model(
+        {"voice": {"model_path": str(destination)}})
+    assert result == destination
+    assert _is_valid_model(destination)
 
 
 def test_camera_capture_uses_ffmpeg_when_available(tmp_path, monkeypatch):

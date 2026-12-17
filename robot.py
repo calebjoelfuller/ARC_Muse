@@ -17,15 +17,13 @@ Design rules (the whole point of ARC_Muse, from the Dec 2026 audit):
   target before anything moves, so a bad pose fails atomically instead
   of half-moving and then complaining.
 
-- Motion is ramped and synchronised: all joints in a move follow one
-  shared profile over one shared duration, updating against absolute
-  deadlines so a late Python loop skips stale samples instead of
-  replaying them. The default S-curve accelerates with a smooth
-  quintic velocity ramp, cruises on longer moves, then decelerates smoothly
-  to rest. Legacy smootherstep and raised-cosine sine profiles remain
-  selectable for A/B testing. No jump-to-angle moves anywhere in the
-  main path - that was ARC_Grok's main motion defect and a source of
-  inrush current and mechanical shock.
+- Motion has two user modes. Smooth is the default: synchronised
+  S-curve velocity ramps, cruise on longer moves, a deliberately
+  noticeable deceleration, and absolute-deadline updates. Full sends
+  the target angle straight to each servo and lets its internal
+  controller do the work, for Caleb's powerful/snappy raw feel.
+  Wake/sleep/idle, gripper motion, sequences and bench fetch/return
+  always use Smooth; Full is for direct moves Caleb commands.
 
 - The gripper is a DS3225: -58 = fully open, 0 = ALREADY loosely
   closed. grasp(object) closes in small steps to that object's own
@@ -57,7 +55,22 @@ def load_config(config_path="config.json"):
         return json.load(f)
 
 
-MOTION_PROFILES = ("scurve", "sine", "smootherstep")
+MOTION_PROFILES = ("full", "smooth")
+MOTION_PROFILE_ALIASES = {
+    "full": "full",
+    "raw": "full",
+    "power": "full",
+    "smooth": "smooth",
+    # Names from the A/B prototype, retained as friendly aliases.
+    "scurve": "smooth",
+    "sine": "smooth",
+    "smootherstep": "smooth",
+}
+
+
+def normalize_motion_profile(profile):
+    """Return canonical full/smooth, or None for an unknown name."""
+    return MOTION_PROFILE_ALIASES.get(str(profile).strip().lower())
 
 
 class MotionStoppedError(RuntimeError):
@@ -125,8 +138,8 @@ def validate_config(config):
     if not isinstance(motion, dict):
         errors.append("motion must be an object")
         motion = {}
-    profile = str(motion.get("profile", "scurve")).lower()
-    if profile not in MOTION_PROFILES:
+    profile = normalize_motion_profile(motion.get("profile", "smooth"))
+    if profile is None:
         errors.append(f"motion.profile must be one of {MOTION_PROFILES}")
     for key in ("deg_per_s", "max_velocity_deg_s",
                 "max_acceleration_deg_s2", "max_deceleration_deg_s2",
@@ -245,13 +258,11 @@ def motion_ease(profile, elapsed, duration, accel_time=0.0,
     """Evaluate a named motion profile at `elapsed` seconds."""
     if duration <= 0:
         return 1.0
-    profile = str(profile).lower()
-    if profile == "scurve":
+    profile = normalize_motion_profile(profile)
+    if profile == "full":
+        return 1.0 if elapsed > 0 else 0.0
+    if profile == "smooth":
         return _scurve_ease(elapsed, duration, accel_time, decel_time)
-    if profile == "sine":
-        return _sine_ease(elapsed / duration)
-    if profile == "smootherstep":
-        return _smootherstep(elapsed / duration)
     raise ValueError(
         f"Unknown motion profile: {profile}. "
         f"Choose one of: {', '.join(MOTION_PROFILES)}")
@@ -271,21 +282,21 @@ class Robot:
             grip_cfg.get("loosely_closed_angle", 0))
 
         motion = self.config.get("motion", {})
-        self.motion_profile = str(
-            motion.get("profile", "scurve")).lower()
-        if self.motion_profile not in MOTION_PROFILES:
+        self.motion_profile = normalize_motion_profile(
+            motion.get("profile", "smooth"))
+        if self.motion_profile is None:
             raise ValueError(
-                f"Unknown motion profile: {self.motion_profile}. "
+                f"Unknown motion profile: {motion.get('profile')}. "
                 f"Choose one of: {', '.join(MOTION_PROFILES)}")
-        # Legacy average-speed setting, retained so the sine and
-        # smootherstep profiles can be A/B tested at their old pace.
         self.deg_per_s = float(motion.get("deg_per_s", 90))
+        # Smooth is deliberately gentler than the first S-curve
+        # prototype, which Caleb found barely distinguishable from raw.
         self.max_velocity = float(
-            motion.get("max_velocity_deg_s", 225))
+            motion.get("max_velocity_deg_s", 150))
         self.max_acceleration = float(
-            motion.get("max_acceleration_deg_s2", 1500))
+            motion.get("max_acceleration_deg_s2", 750))
         self.max_deceleration = float(
-            motion.get("max_deceleration_deg_s2", 1900))
+            motion.get("max_deceleration_deg_s2", 650))
         # For the quintic velocity ramp, peak acceleration is
         # 1.512 * peak_velocity / ramp_time. Derive the default ramp
         # times from the configured limits unless overridden.
@@ -293,13 +304,13 @@ class Robot:
             "accel_time_s",
             _RAMP_PEAK_ACCEL_FACTOR * self.max_velocity
             / self.max_acceleration
-            if self.max_acceleration > 0 else 0.227))
+            if self.max_acceleration > 0 else 0.302))
         self.decel_time = float(motion.get(
             "decel_time_s",
             _RAMP_PEAK_ACCEL_FACTOR * self.max_velocity
             / self.max_deceleration
-            if self.max_deceleration > 0 else 0.179))
-        self.min_duration = float(motion.get("min_duration_s", 0.18))
+            if self.max_deceleration > 0 else 0.349))
+        self.min_duration = float(motion.get("min_duration_s", 0.28))
         self.max_duration = float(motion.get("max_duration_s", 2.5))
         self.step_s = float(motion.get("step_s", 0.02))
         # The gripper gets its own gentler pace: closing onto an object
@@ -434,13 +445,13 @@ class Robot:
     # -- motion tuning -----------------------------------------------------
 
     def set_motion_profile(self, profile):
-        """Select the runtime motion profile for A/B testing."""
-        profile = str(profile).lower()
-        if profile not in MOTION_PROFILES:
+        """Select Full (raw target) or Smooth (perfected S-curve)."""
+        normalized = normalize_motion_profile(profile)
+        if normalized is None:
             raise ValueError(
                 f"Unknown motion profile: {profile}. "
                 f"Choose one of: {', '.join(MOTION_PROFILES)}")
-        self.motion_profile = profile
+        self.motion_profile = normalized
         return self.motion_profile
 
     def set_motion_limits(self, max_velocity=None,
@@ -489,15 +500,14 @@ class Robot:
     def _motion_plan(self, largest, duration=None, profile=None):
         """Return (duration, accel_time, decel_time) for a move.
 
-        The S-curve duration is derived from peak velocity and peak
+        Smooth duration is derived from peak velocity and peak
         acceleration/deceleration limits. Short moves never reach
         cruise velocity; long moves accelerate, cruise, then stop.
-        Sine/smootherstep retain the legacy average-speed duration so
-        Caleb can A/B the old feel against the new one. An explicit
-        duration (wake, sleep, idle) always wins.
+        Full has no software trajectory. An explicit duration (wake,
+        sleep, idle, gripper) always uses Smooth.
         """
-        profile = str(profile or self.motion_profile).lower()
-        if profile not in MOTION_PROFILES:
+        profile = normalize_motion_profile(profile or self.motion_profile)
+        if profile is None:
             raise ValueError(
                 f"Unknown motion profile: {profile}. "
                 f"Choose one of: {', '.join(MOTION_PROFILES)}")
@@ -506,20 +516,11 @@ class Robot:
             duration = max(0.01, float(duration))
             return (
                 duration,
-                min(self.accel_time, 0.35 * duration),
-                min(self.decel_time, 0.35 * duration),
+                min(self.accel_time, 0.45 * duration),
+                min(self.decel_time, 0.45 * duration),
             )
-
-        if profile != "scurve":
-            duration = largest / self.deg_per_s \
-                if self.deg_per_s > 0 else 0.3
-            duration = max(self.min_duration,
-                           min(self.max_duration, duration))
-            return (
-                duration,
-                min(self.accel_time, 0.35 * duration),
-                min(self.decel_time, 0.35 * duration),
-            )
+        if profile == "full":
+            return 0.0, 0.0, 0.0
 
         # Quintic velocity ramps:
         # ramp_time = 1.512 * Vp / Apeak. The accel ramp covers
@@ -534,7 +535,7 @@ class Robot:
                 if self.deg_per_s > 0 else 0.3
             duration = max(self.min_duration,
                            min(self.max_duration, duration))
-            return duration, 0.35 * duration, 0.35 * duration
+            return duration, 0.45 * duration, 0.45 * duration
 
         # Peak velocity if the move is too short to cruise:
         # distance = Vp * (0.6*accel_time + 0.4*decel_time).
@@ -555,12 +556,12 @@ class Robot:
 
         if duration < self.min_duration:
             duration = self.min_duration
-            accel_time = min(accel_time, 0.35 * duration)
-            decel_time = min(decel_time, 0.35 * duration)
+            accel_time = min(accel_time, 0.45 * duration)
+            decel_time = min(decel_time, 0.45 * duration)
         elif duration > self.max_duration:
             duration = self.max_duration
-            accel_time = min(accel_time, 0.35 * duration)
-            decel_time = min(decel_time, 0.35 * duration)
+            accel_time = min(accel_time, 0.45 * duration)
+            decel_time = min(decel_time, 0.45 * duration)
         return duration, accel_time, decel_time
 
     def move_all(self, targets, duration=None, quiet=False, profile=None):
@@ -582,7 +583,14 @@ class Robot:
         largest = max((abs(d) for d in deltas.values()), default=0.0)
         if largest < 1e-9:
             return
-        profile = str(profile or self.motion_profile).lower()
+        profile = normalize_motion_profile(profile or self.motion_profile)
+        if profile is None:
+            raise ValueError(
+                f"Unknown motion profile: {profile}. "
+                f"Choose one of: {', '.join(MOTION_PROFILES)}")
+        if duration is not None:
+            # Deliberate/gentle moves stay Smooth even in Full mode.
+            profile = "smooth"
         duration, accel_time, decel_time = self._motion_plan(
             largest, duration=duration, profile=profile)
         steps = max(1, int(math.ceil(duration / self.step_s))) \
@@ -596,6 +604,24 @@ class Robot:
             "stopped": False,
         }
         self.last_motion_stats = stats
+
+        if profile == "full":
+            # Full power: one target command per joint, straight to the
+            # angle. The servo's internal controller supplies the effort
+            # and natural slowdown as position error shrinks.
+            self.check_stop()
+            for name in targets:
+                self.joints[name].set_angle(targets[name])
+                self.current_angles[name] = targets[name]
+            stats["samples"] = 1
+            if not quiet:
+                for name in targets:
+                    print(f"{name} -> {targets[name]:.1f} deg")
+            if self.current_angles.get("gripper", 0) \
+                    <= self.gripper_open + 2:
+                self.safety.end_hold()
+                self.holding_object = None
+            return
 
         # Establish the believed start pose first. On wake this is the
         # REST pose, so the first pulses hold ARC where it is parked
@@ -707,7 +733,7 @@ class Robot:
                      if self.grasp_speed > 0 else 0.8))
         self.move_all(
             {"gripper": target}, duration=duration,
-            quiet=True, profile="scurve")
+            quiet=True, profile="smooth")
         angle = self.current_angles["gripper"]
 
         self.holding_object = object_name
@@ -726,7 +752,7 @@ class Robot:
                      if self.gripper_open_speed > 0 else 0.6))
         self.move_all(
             {"gripper": self.gripper_open}, duration=duration,
-            profile="scurve")
+            profile="smooth")
         self.safety.end_hold()
         self.holding_object = None
 

@@ -73,7 +73,7 @@ angle above 0°. Plus the safety supervisor (below) as a backstop.
 | Grip timeout / force | None | None | **Warn 45s, ease-off 60s; optional INA219 current back-off** |
 | Bench assistant | No | No | **fetch/return/hold, taught tray slots** |
 | Voice | No | Vosk, parser coupled to mic | Parser decoupled + tested; mic loop optional |
-| Simulation / tests | No (readme promised tests/) | No | **--sim mock servos; 52 pytest tests** |
+| Simulation / tests | No (readme promised tests/) | No | **--sim mock servos; 53 pytest tests** |
 | Idle behaviour | No | Yes (fidgets) | Dropped (bench assistant shouldn't wander) |
 
 Kept from Grok, because they worked: kinematics geometry + Jacobian
@@ -90,7 +90,8 @@ externalised, rest-then-detach on quit.
 sudo apt install pigpio python3-pigpio   # if not already present
 sudo pigpiod                              # hardware PWM daemon
 pip install -r requirements.txt           # gpiozero, pigpio, numpy
-python3 main.py
+chmod +x activate                         # once, after pulling
+./activate                                # runs python3 main.py
 ```
 
 ### Tests on the Pi
@@ -103,16 +104,20 @@ the externally-managed-environment rule):
 
 ```bash
 sudo apt install -y python3-pytest
-python3 -m pytest tests/ -q    # expect: 52 passed
+python3 -m pytest tests/ -q    # expect: 53 passed
 ```
 
-Optional voice mode (Vosk model folder `vosk-model-small-en-us-0.15`
-next to main.py, as with ARC_Grok):
+Optional voice mode uses the offline Vosk small English model.
+ARC_Muse searches beside `main.py`, in the parent folder, in
+`~/ARC Robot/ARC_Grok`, in `~/ARC_Grok`, and in the home folder.
+If it is missing or an empty placeholder folder is present, no reboot
+is needed: run `voice setup` inside ARC to download and extract it.
 
 ```bash
 pip install -r requirements-voice.txt    # vosk, pyaudio
 # then, inside the CLI:
 voice devices   # list microphones
+voice setup     # find/download the speech model
 voice test      # diagnostic only: level, confidence, transcript, parse
 voice           # live voice control
 ```
@@ -176,8 +181,8 @@ sequence <name>       wave / nod / yes / shake / confused / point / drop
 procedure <name>      take / give
 beep [tune]           ready / heard / understood / done / unsure / ...
 personality <mode>    off / work / alive / lively (bare = report)
-motion [profile]      scurve / sine / smootherstep (bare = report)
-motion speed|accel|decel <value>   tune S-curve limits at runtime
+motion [mode]         full / smooth (bare = report)
+motion speed|accel|decel <value>   tune Smooth limits at runtime
 stop                  hold position (Ctrl-C once also stops motion)
 idle [test|curious|bored]  lively idle report / force a test behaviour
 focus / relax         suppress / restore routine personality feedback
@@ -188,6 +193,7 @@ parse <text>          test the voice parser on a phrase (no motion)
 voice                 voice mode (optional deps required)
 voice test            microphone diagnostic, no motion
 voice devices         list microphone input devices
+voice setup           find/download the Vosk speech model
 photo / camera test   capture one webcam still
 quit                  rest (if armed), detach, exit
 ```
@@ -228,26 +234,24 @@ parked pose. Any command resets the boredom clock. Timings live in
 `idle curious` and `idle bored` report or force-test the stages.
 Speech remains a possible future speaker/amplifier upgrade.
 
-## Motion profiles (`robot.py`)
+## Motion modes (`robot.py`)
 
-Normal moves use a synchronised S-curve by default: velocity rises
-with a smooth quintic ramp, cruises on longer moves, then falls smoothly
-to rest. Duration is derived from the largest joint delta plus the
-configured peak velocity and acceleration/deceleration limits in
-`config.json` → `motion`. Updates are scheduled against absolute
-20 ms deadlines; if Python or gpiozero runs late, stale intermediate
-targets are skipped rather than replayed.
+ARC has two motion modes:
 
-`motion scurve`, `motion sine`, and `motion smootherstep` switch the
-profile at runtime for A/B testing; bare `motion` reports the current
-settings and last-move timing/lateness. `motion speed`, `motion accel`
-and `motion decel` tune the S-curve limits live, so a good-feeling
-combination can be found on the real arm before copying it into
-`config.json`. Sine and smootherstep retain the legacy average-speed pace.
-Grasping and gripper opening use gentler gripper-specific speeds.
-The old smootherstep is mathematically smooth but creeps below servo
-deadband/backlash at the ends and then surges through the middle,
-which can feel stepped or shaky on the real arm.
+- **`motion smooth`** (default): synchronised S-curve velocity ramps,
+  cruise on longer moves, and a deliberately noticeable deceleration.
+  The first S-curve prototype was barely distinguishable from raw on
+  the real arm, so Smooth now uses gentler peak velocity and
+  acceleration/deceleration limits.
+- **`motion full`**: send the target angle straight to each servo and
+  let its internal controller supply full effort and natural slowdown.
+
+Wake/sleep/idle, gripper motion, sequences and bench fetch/return
+always use Smooth. Full applies to direct joint, pose, place and
+Cartesian moves. Bare `motion` reports the current mode and last-move
+timing; `motion speed`, `motion accel` and `motion decel` tune Smooth
+live so a good-feeling combination can be found on the real arm before
+copying it into `config.json`.
 
 ## Safety supervisor (`safety.py`)
 

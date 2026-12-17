@@ -27,7 +27,7 @@ Commands:
   procedure <name>      take / give / ...
   beep [tune]           ready / heard / understood / done / unsure / ...
   personality <mode>    off / work / alive / lively (bare = report)
-  motion [profile]      scurve / sine / smootherstep (bare = report)
+  motion [mode]         full / smooth (bare = report)
   motion speed|accel|decel <value>   tune S-curve limits at runtime
   stop                  hold position (Ctrl-C once also stops motion)
   idle [test|bored]     lively idle report / force a test behaviour
@@ -40,6 +40,7 @@ Commands:
   voice                 enter voice mode (needs requirements-voice.txt)
   voice test            microphone diagnostic, no motion
   voice devices         list microphone input devices
+  voice setup           find/download the Vosk speech model
   photo / camera test   capture one webcam still
   quit                  rest (if armed), detach, exit
 """
@@ -420,7 +421,8 @@ def parse_cli(raw, ctx):
     if cmd == "motion":
         if len(parts) == 1:
             return {"action": "motion"}
-        if parts[1] in ("scurve", "sine", "smootherstep"):
+        if parts[1] in ("full", "smooth", "raw", "power",
+                        "scurve", "sine", "smootherstep"):
             return {"action": "motion", "profile": parts[1]}
         limits = {
             "speed": "max_velocity",
@@ -436,7 +438,7 @@ def parse_cli(raw, ctx):
                 }
             except ValueError:
                 pass
-        print("Usage: motion [scurve|sine|smootherstep|"
+        print("Usage: motion [full|smooth|"
               "speed <deg/s>|accel <deg/s^2>|decel <deg/s^2>]")
         return None
     if cmd == "focus":
@@ -605,6 +607,15 @@ def keyboard_loop(ctx):
             continue
         if raw == "voice test":
             voice_loop(ctx, diagnostic=True)
+            continue
+        if raw == "voice setup":
+            try:
+                from voice_control import setup_voice_model
+                path = setup_voice_model(ctx.robot.config)
+                print(f"Voice model ready: {path}")
+                print("Now run: voice test")
+            except Exception as e:
+                print(f"Voice setup failed: {e}")
             continue
         if raw == "voice devices":
             try:

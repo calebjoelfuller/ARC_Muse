@@ -86,7 +86,7 @@ class BenchAssistant:
         return joints, None
 
     def _go(self, joints):
-        self.robot.move_all(joints)
+        self.robot.move_all(joints, profile="smooth")
 
     def _sync_carried_state(self):
         """Keep bench state honest if motion stops mid-operation."""

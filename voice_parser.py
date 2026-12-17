@@ -100,7 +100,7 @@ def _base_phrases(objects=()):
         "volume quiet", "volume normal", "volume loud",
         "volume up", "volume down", "quieter", "louder",
         "mute", "unmute", "sound on", "sound off",
-        "motion scurve", "motion sine", "motion smootherstep",
+        "motion full", "motion smooth", "motion raw",
         "yes", "no", "confirm", "cancel",
         "take a photo", "take photo", "photo", "camera test",
     ] + list(SEQUENCE_NAMES)
@@ -260,8 +260,11 @@ def parse_command(text, bit_mm=DEFAULT_BIT_MM, place_words=(),
     if text in ("take a photo", "take photo", "photo", "camera test"):
         return {"action": "photo"}
     if words[:1] == ["motion"] and len(words) > 1:
-        if words[1] in ("scurve", "sine", "smootherstep"):
-            return {"action": "motion", "profile": words[1]}
+        aliases = {"full": "full", "raw": "full",
+                   "smooth": "smooth", "scurve": "smooth",
+                   "sine": "smooth", "smootherstep": "smooth"}
+        if words[1] in aliases:
+            return {"action": "motion", "profile": aliases[words[1]]}
         return None
 
     if words[:1] == ["personality"] and len(words) > 1:

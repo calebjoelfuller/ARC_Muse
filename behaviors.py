@@ -85,7 +85,7 @@ def play_sequence(robot, name):
                 joint: current.get(joint, 0) + delta
                 for joint, delta in step["add"].items()
             }
-            robot.move_all(moves, quiet=True)
+            robot.move_all(moves, quiet=True, profile="smooth")
         else:
             moves = {
                 joint: angle
@@ -93,11 +93,11 @@ def play_sequence(robot, name):
                 if joint not in ("hold", "add")
             }
             if moves:
-                robot.move_all(moves, quiet=True)
+                robot.move_all(moves, quiet=True, profile="smooth")
         _hold(robot, hold)
 
     if seq.get("restore", True):
-        robot.move_all(saved, quiet=True)
+        robot.move_all(saved, quiet=True, profile="smooth")
         print("Sequence done (restored).")
     else:
         print("Sequence done.")
