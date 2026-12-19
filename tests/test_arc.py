@@ -602,6 +602,30 @@ def test_execute_emits_semantic_feedback(config, robot, tmp_path):
 
 
 
+def test_pour_requires_bottle_and_restores_roll(
+        config, armed_robot, tmp_path):
+    from bench import BenchAssistant
+    from behaviors import NudgeMemory
+    from places import PlaceBook
+
+    places = PlaceBook(path=str(tmp_path / "places.json"))
+    ctx = Context(
+        armed_robot,
+        Kinematics(config),
+        places,
+        BenchAssistant(armed_robot, places),
+        NudgeMemory(),
+        ArcBuzzer(config, sim=True),
+    )
+    execute(ctx, {"action": "pour"})
+    assert armed_robot.get_current_angles()["wrist_roll"] == 0
+
+    armed_robot.grasp("shochu_bottle")
+    execute(ctx, {"action": "pour"})
+    assert armed_robot.get_current_angles()["wrist_roll"] == 0
+    assert armed_robot.holding_object == "shochu_bottle"
+
+
 def test_lively_feedback_uses_r2_tunes(config):
     buzzer = ArcBuzzer(config, sim=True)
     feedback = Feedback(buzzer, config)
@@ -816,6 +840,26 @@ def test_voice_spoken_object_names_and_camera_phrases(config):
         "action": "motion", "profile": "full"}
     assert parse_command("look at me") == {
         "action": "sequence", "name": "point"}
+    # Unitless voice nudges are millimetres, matching typed nudges.
+    assert "up ten" in grammar
+    assert parse_command("up ten") == {
+        "action": "nudge", "dx": 0, "dy": 0, "dz": 10}
+    assert parse_command("down fifty") == {
+        "action": "nudge", "dx": 0, "dy": 0, "dz": -50}
+    assert parse_command("forward thirty") == {
+        "action": "nudge", "dx": 30, "dy": 0, "dz": 0}
+    # State commands are exact: containing "wake" is not a wake.
+    assert parse_command("forward wake") is None
+    assert parse_command("bring") == {"action": "fetch_unspecified"}
+    assert parse_command("grip") == {"action": "grasp_unspecified"}
+    assert parse_command("pour me a drink") == {"action": "pour"}
+    # Every phrase Vosk can return must parse to a command.
+    for phrase in grammar:
+        assert parse_command(
+            phrase,
+            place_words=config["voice"]["place_words"],
+            procedures=procedures,
+            objects=objects) is not None, phrase
 
 
 def test_voice_result_confidence_average():

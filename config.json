@@ -1079,6 +1079,13 @@
       ]
     }
   },
+  "pour": {
+    "_note": "Voice pour: only while holding shochu_bottle. Smooth wrist roll, hold, then return to the starting roll.",
+    "roll_deg": 90,
+    "tilt_s": 2.0,
+    "hold_s": 2.0,
+    "return_s": 2.0
+  },
   "camera": {
     "_note": "Optional USB webcam. Snapshot uses ffmpeg/V4L2 if installed, otherwise OpenCV. No camera is required for normal ARC operation.",
     "device": "/dev/video0",

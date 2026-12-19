@@ -164,7 +164,7 @@ def _base_phrases(objects=()):
         "full power", "gentle", "slow down",
         "yes", "no", "confirm", "cancel",
         "take a photo", "take photo", "photo", "camera test",
-        "look at me",
+        "look at me", "pour", "pour a drink", "pour me a drink",
     ] + list(SEQUENCE_NAMES)
 
     for obj in objects:
@@ -193,6 +193,10 @@ def _base_phrases(objects=()):
     for direction in DIR_GRAMMAR:
         phrases.append(direction)
         phrases.append(f"{direction} a bit")
+        # Unitless numbers are millimetres, matching typed nudges:
+        # "up ten" = up 10 mm, "forward thirty" = forward 30 mm.
+        for value in range(5, 51, 5):
+            phrases.append(f"{direction} {number_phrase(value)}")
         phrases.append(f"{direction} a centimetre")
         phrases.append(f"{direction} a centimeter")
         for count in COUNT_WORDS:
@@ -268,9 +272,15 @@ def _parse_nudge(text, bit_mm):
         return None
 
     mm = None
+    words = text.split()
     if text in CARTESIAN_DIRS:
         # Bare "up" / "forward" means one standard nudge.
         mm = bit_mm
+    elif len(words) >= 2 and words[0] in CARTESIAN_DIRS \
+            and parse_number_words(words[1:]) is not None \
+            and not any(unit in text for unit in CM_UNITS + MM_UNITS):
+        # "up ten" / "down fifty": unitless voice nudges are mm.
+        mm = parse_number_words(words[1:])
     elif "bit" in text:
         mm = bit_mm
     elif any(unit in text for unit in CM_UNITS):
@@ -329,14 +339,23 @@ def parse_command(text, bit_mm=DEFAULT_BIT_MM, place_words=(),
     procedures = set(procedures)
     objects = tuple(objects)
 
-    if any(w in words for w in ["quit", "exit", "shutdown"]):
+    # Exact matches for state-changing commands. In particular,
+    # "forward wake" must not wake ARC merely because it contains
+    # the word wake. Stop remains deliberately sensitive below.
+    if text in ("quit", "exit", "shutdown"):
         return {"action": "quit"}
 
-    if any(w in words for w in ["wake", "arm"]):
+    if text in ("wake", "wake up", "arm"):
         return {"action": "wake"}
 
-    if any(w in words for w in ["sleep", "disarm"]):
+    if text in ("sleep", "go to sleep", "disarm"):
         return {"action": "sleep"}
+    if text in ("pour", "pour a drink", "pour me a drink"):
+        return {"action": "pour"}
+    if text in ("bring", "fetch", "get"):
+        return {"action": "fetch_unspecified"}
+    if text in ("grip", "grasp", "grab"):
+        return {"action": "grasp_unspecified"}
 
     if any(w in words for w in ["stop", "freeze", "halt"]):
         return {"action": "stop"}

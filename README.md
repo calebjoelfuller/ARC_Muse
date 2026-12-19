@@ -129,9 +129,12 @@ constrained offline grammar, not free-form speech. Grammar phrases use
 only words in the small Vosk lexicon — for example "fetch bottle"
 rather than "fetch shochu bottle", and "sound on" rather than
 "unmute" — so Vosk does not spam vocabulary warnings. Bare directions
-("up", "forward") mean one standard nudge, joint angles are available
-every five degrees, and common synonyms/politeness variants are
-recognised. There is no wake word yet, and spoken stop cannot
+("up", "forward") mean one standard nudge; unitless numbers are
+millimetres ("up ten", "forward thirty"); joint angles are available
+every five degrees; and common synonyms/politeness variants are
+recognised. "Pour" / "pour me a drink" smoothly rolls the wrist to
+the configured pour angle, holds, and returns — only while ARC is
+holding the shochu bottle. There is no wake word yet, and spoken stop cannot
 interrupt a move already executing.
 
 Optional webcam stills use ffmpeg/V4L2 if installed, otherwise OpenCV:

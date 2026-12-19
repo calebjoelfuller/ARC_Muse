@@ -151,7 +151,7 @@ def execute(ctx, cmd, nested=False, source="keyboard"):
     # acceptance too, so ARC feels responsive before it moves.
     understood_before = {
         "fetch", "return", "hold", "grasp", "release",
-        "procedure", "sequence",
+        "procedure", "sequence", "pour",
     }
     short_motion = {
         "move", "joints", "gripper_open", "nudge", "more", "less",
@@ -235,6 +235,31 @@ def execute(ctx, cmd, nested=False, source="keyboard"):
         elif action == "fetch":
             ok = ctx.bench.fetch(cmd["object"])
             feedback(ctx, "done" if ok else "refused")
+        elif action == "fetch_unspecified":
+            print("Fetch what? Say e.g. 'fetch bottle'. Objects: "
+                  + ", ".join(sorted(robot.config.get("objects", {}))))
+            feedback(ctx, "unsure")
+        elif action == "pour":
+            if robot.holding_object != "shochu_bottle":
+                print("Pour refused: ARC is not holding the bottle.")
+                feedback(ctx, "refused")
+            else:
+                pour = robot.config.get("pour") or {}
+                roll = float(pour.get("roll_deg", 90))
+                tilt_s = float(pour.get("tilt_s", 2.0))
+                hold_s = float(pour.get("hold_s", 2.0))
+                return_s = float(pour.get("return_s", 2.0))
+                start_roll = robot.get_current_angles().get(
+                    "wrist_roll", 0.0)
+                print(f"Pouring: wrist_roll -> {roll:.0f} deg")
+                robot.move_all(
+                    {"wrist_roll": roll}, duration=tilt_s,
+                    profile="smooth")
+                robot._sleep(hold_s)
+                robot.move_all(
+                    {"wrist_roll": start_roll}, duration=return_s,
+                    profile="smooth")
+                feedback(ctx, "done")
         elif action == "return":
             ok = ctx.bench.return_item()
             feedback(ctx, "done" if ok else "refused")
