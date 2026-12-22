@@ -146,7 +146,7 @@ def go_named(ctx, name):
 def rock_on(ctx):
     """Two-bar 92 BPM riff cycle: piezo riff plus synchronised headbang.
 
-    Refuses while holding anything — ARC has poured the drink, not
+    Refuses while holding anything -- ARC has poured the drink, not
     volunteered to redecorate the room with it. Restores the exact
     starting shoulder/elbow/wrist-pitch pose afterwards.
     """
@@ -185,7 +185,7 @@ def rock_on(ctx):
             target=ctx.sound.play, args=("back_in_black_riff",),
             daemon=True, name="arc-rock-on")
         sound_thread.start()
-    print("🤘 Rock on.")
+    print("Rock on.")
     start = time.monotonic()
     try:
         for at_s, targets, duration in timeline:

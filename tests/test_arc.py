@@ -1035,3 +1035,18 @@ def test_place_book_save_is_atomic(tmp_path):
     assert path.exists()
     assert not (tmp_path / "places.json.tmp").exists()
     assert PlaceBook(path=str(path)).get("torch")["joints"]["base"] == 10
+
+
+def test_python_sources_are_ascii_only():
+    """Witcher's terminal is latin-1; extended characters crash prints."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    offenders = []
+    for path in sorted(root.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        try:
+            path.read_text(encoding="ascii")
+        except UnicodeDecodeError:
+            offenders.append(str(path.relative_to(root)))
+    assert offenders == []
