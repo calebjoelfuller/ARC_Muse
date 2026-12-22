@@ -9,7 +9,7 @@ import pytest
 from feedback import EVENT_TUNES, LIVELY_EVENT_TUNES, Feedback
 from idle import IdlePersonality
 from kinematics import Kinematics
-from main import Context, SafetyMonitor, execute, parse_cli
+from main import Context, SafetyMonitor, VoiceService, execute, parse_cli
 from robot import MotionStoppedError, Robot, motion_ease, validate_config
 from safety import DisarmedError
 from sounds import ArcBuzzer
@@ -626,6 +626,89 @@ def test_pour_requires_bottle_and_restores_roll(
     assert armed_robot.holding_object == "shochu_bottle"
 
 
+def test_background_voice_coexists_and_stop_bypasses_queue(
+        config, armed_robot, tmp_path):
+    import threading
+    import time
+
+    from bench import BenchAssistant
+    from behaviors import NudgeMemory
+    from places import PlaceBook
+
+    class FakeVoice:
+        bit_mm = 5
+        place_words = config["voice"]["place_words"]
+        procedures = list(config["procedures"])
+        objects = list(config["objects"])
+
+        def __init__(self):
+            self.phrases = iter(["up twenty", "stop", "voice off"])
+            self.closed = False
+
+        def listen_result(self, stop_event=None):
+            if stop_event is not None and stop_event.is_set():
+                return {"text": None}
+            try:
+                return {"text": next(self.phrases)}
+            except StopIteration:
+                time.sleep(0.01)
+                return {"text": None}
+
+        def close(self):
+            self.closed = True
+
+    places = PlaceBook(path=str(tmp_path / "places.json"))
+    ctx = Context(
+        armed_robot,
+        Kinematics(config),
+        places,
+        BenchAssistant(armed_robot, places),
+        NudgeMemory(),
+        ArcBuzzer(config, sim=True),
+    )
+    fake = FakeVoice()
+    done = threading.Event()
+    service = VoiceService(
+        ctx, controller_factory=lambda: fake,
+        on_command_done=done.set)
+    assert service.start()
+    assert done.wait(timeout=2.0)
+    deadline = time.time() + 2.0
+    while service.running and time.time() < deadline:
+        time.sleep(0.01)
+    assert not service.running
+    assert fake.closed
+    assert armed_robot.stop_requested
+
+
+def test_rock_on_restores_pose_and_refuses_while_holding(
+        config, armed_robot, tmp_path):
+    from bench import BenchAssistant
+    from behaviors import NudgeMemory
+    from places import PlaceBook
+
+    places = PlaceBook(path=str(tmp_path / "places.json"))
+    buzzer = ArcBuzzer(config, sim=True)
+    ctx = Context(
+        armed_robot,
+        Kinematics(config),
+        places,
+        BenchAssistant(armed_robot, places),
+        NudgeMemory(),
+        buzzer,
+    )
+    assert parse_cli("rock on", ctx) == {"action": "rock_on"}
+    before = armed_robot.get_current_angles()
+    execute(ctx, {"action": "rock_on"})
+    assert "back_in_black_riff" in buzzer.played
+    assert armed_robot.get_current_angles() == before
+
+    armed_robot.grasp("shochu_bottle")
+    buzzer.played.clear()
+    execute(ctx, {"action": "rock_on"})
+    assert "back_in_black_riff" not in buzzer.played
+
+
 def test_lively_feedback_uses_r2_tunes(config):
     buzzer = ArcBuzzer(config, sim=True)
     feedback = Feedback(buzzer, config)
@@ -853,6 +936,13 @@ def test_voice_spoken_object_names_and_camera_phrases(config):
     assert parse_command("bring") == {"action": "fetch_unspecified"}
     assert parse_command("grip") == {"action": "grasp_unspecified"}
     assert parse_command("pour me a drink") == {"action": "pour"}
+    assert parse_command("pour me") == {"action": "pour"}
+    assert parse_command("gripper") == {"action": "grasp_unspecified"}
+    assert parse_command(
+        "grip bottle", objects=objects) == {
+            "action": "grasp", "object": "shochu_bottle"}
+    assert parse_command("voice off") == {"action": "voice_off"}
+    assert parse_command("rock on") == {"action": "rock_on"}
     # Every phrase Vosk can return must parse to a command.
     for phrase in grammar:
         assert parse_command(

@@ -300,13 +300,14 @@ class VoiceController:
             self.place_words, self.procedures, self.objects)
         self._recognizer = self._make_recognizer()
 
-    def listen_result(self, timeout=6):
+    def listen_result(self, timeout=6, prompt=False, stop_event=None):
         """Return transcript plus confidence and microphone level.
 
         Level is RMS dBFS over the listening window: roughly -60 is a
         quiet room, -35 to -20 is healthy speech, and near 0 is clipping.
         """
-        print("Speak a command...")
+        if prompt:
+            print("Speak a command...")
         start = time.time()
         rec = self._recognizer
         if hasattr(rec, "Reset"):
@@ -332,7 +333,8 @@ class VoiceController:
                 "peak_dbfs": peak_db,
             }
 
-        while time.time() - start < timeout:
+        while time.time() - start < timeout and not (
+                stop_event is not None and stop_event.is_set()):
             data = self.stream.read(4000, exception_on_overflow=False)
             audio = np.frombuffer(data, dtype=np.int16).astype(np.float32)
             if len(audio):

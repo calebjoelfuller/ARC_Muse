@@ -24,6 +24,7 @@ Commands:
   return                bench assistant: handover -> slot
   hold                  bench assistant: hold carried object at handover
   sequence <name>       wave / nod / yes / shake / ...
+  rock on               Back in Black riff + headbang (empty gripper)
   procedure <name>      take / give / ...
   beep [tune]           ready / heard / understood / done / unsure / ...
   personality <mode>    off / work / alive / lively (bare = report)
@@ -37,7 +38,7 @@ Commands:
   status                joint angles + grip xyz (kinematics)
   help                  show this command list again
   parse <text>          test the voice parser on a phrase, no motion
-  voice                 enter voice mode (needs requirements-voice.txt)
+  voice [on|off|status] background voice alongside typed commands
   voice test            microphone diagnostic, no motion
   voice devices         list microphone input devices
   voice setup           find/download the Vosk speech model
@@ -46,6 +47,7 @@ Commands:
 """
 
 import argparse
+import queue
 import signal
 import sys
 import threading
@@ -141,6 +143,71 @@ def go_named(ctx, name):
     return True
 
 
+def rock_on(ctx):
+    """Two-bar 92 BPM riff cycle: piezo riff plus synchronised headbang.
+
+    Refuses while holding anything — ARC has poured the drink, not
+    volunteered to redecorate the room with it. Restores the exact
+    starting shoulder/elbow/wrist-pitch pose afterwards.
+    """
+    robot = ctx.robot
+    if robot.holding_object is not None:
+        print("Rock on refused: put the drink down first.")
+        return False
+    saved = robot.get_current_angles()
+    pitch = saved["wrist_pitch"]
+    down = {"wrist_pitch": pitch + 14, "shoulder": saved["shoulder"] - 3,
+            "elbow": saved["elbow"] + 4}
+    up = {"wrist_pitch": pitch - 8, "shoulder": saved["shoulder"] + 2,
+          "elbow": saved["elbow"] - 3}
+    # Note-timed choreography (seconds from riff start). Nods land on
+    # E, then each D and A hit (.._ groups); during the final fill
+    # the gripper opens/closes twice, one move per quarter-note span.
+    timeline = [
+        (0.000, down, 0.22),   # E
+        (0.450, up, 0.30),
+        (0.978, down, 0.13),   # D .
+        (1.141, up, 0.13),     # D .
+        (1.304, down, 0.30),   # D ___
+        (1.854, up, 0.30),
+        (2.282, down, 0.13),   # A .
+        (2.445, up, 0.13),     # A .
+        (2.608, down, 0.30),   # A ___
+        (3.158, up, 0.30),
+        (3.973, {"gripper": -50}, 0.25),  # fill: open
+        (4.259, {"gripper": -8}, 0.25),   # close
+        (4.545, {"gripper": -50}, 0.25),  # open
+        (4.831, {"gripper": -8}, 0.25),   # close
+    ]
+    sound_thread = None
+    if ctx.sound is not None:
+        sound_thread = threading.Thread(
+            target=ctx.sound.play, args=("back_in_black_riff",),
+            daemon=True, name="arc-rock-on")
+        sound_thread.start()
+    print("🤘 Rock on.")
+    start = time.monotonic()
+    try:
+        for at_s, targets, duration in timeline:
+            robot.check_stop()
+            remaining = start + at_s - time.monotonic()
+            if remaining > 0:
+                robot._sleep(remaining)
+            robot.move_all(
+                targets, duration=duration, quiet=True, profile="smooth")
+        robot.move_all(
+            {joint: saved[joint]
+             for joint in ("shoulder", "elbow", "wrist_pitch", "gripper")},
+            duration=0.35, quiet=True, profile="smooth")
+    except Exception:
+        if ctx.sound is not None and hasattr(ctx.sound, "stop"):
+            ctx.sound.stop()
+        raise
+    if sound_thread is not None:
+        sound_thread.join(timeout=0.5)
+    return True
+
+
 def execute(ctx, cmd, nested=False, source="keyboard"):
     """Run one command dict (from the CLI parser or the voice parser)."""
     robot, sound = ctx.robot, ctx.sound
@@ -151,7 +218,7 @@ def execute(ctx, cmd, nested=False, source="keyboard"):
     # acceptance too, so ARC feels responsive before it moves.
     understood_before = {
         "fetch", "return", "hold", "grasp", "release",
-        "procedure", "sequence", "pour",
+        "procedure", "sequence", "pour", "rock_on",
     }
     short_motion = {
         "move", "joints", "gripper_open", "nudge", "more", "less",
@@ -284,6 +351,9 @@ def execute(ctx, cmd, nested=False, source="keyboard"):
             apply_nudge(ctx, *delta, remember=False)
         elif action == "sequence":
             ok = play_sequence(robot, cmd["name"])
+            feedback(ctx, "done" if ok else "refused")
+        elif action == "rock_on":
+            ok = rock_on(ctx)
             feedback(ctx, "done" if ok else "refused")
         elif action == "procedure":
             def dispatch(step_cmd):
@@ -421,6 +491,8 @@ def parse_cli(raw, ctx):
         return {"action": "stop"}
     if cmd in ("help", "?"):
         return {"action": "help"}
+    if raw == "rock on":
+        return {"action": "rock_on"}
     if cmd == "photo" or raw == "camera test":
         return {"action": "photo"}
     if cmd == "status":
@@ -616,9 +688,142 @@ class SafetyMonitor:
             self._thread = None
 
 
+class VoiceService:
+    """Background voice listener that coexists with typed commands.
+
+    The listener thread only recognises/parses. Ordinary commands go
+    through a queue to one executor thread, serialised with typed
+    commands by ctx.lock. "Stop" bypasses the queue and requests a
+    cooperative motion stop immediately, so it can interrupt a move
+    already executing. Spoken "quit"/"voice off" turns voice off;
+    it does not shut ARC down.
+    """
+
+    def __init__(self, ctx, controller_factory=None, on_command_done=None):
+        self.ctx = ctx
+        self.controller_factory = controller_factory
+        self.on_command_done = on_command_done
+        self.voice = None
+        self._stop = threading.Event()
+        self._queue = queue.Queue()
+        self._listener = None
+        self._executor = None
+        self._closed = True
+        self._epoch = 0
+
+    @property
+    def running(self):
+        return self._listener is not None and self._listener.is_alive()
+
+    def start(self):
+        if self.running:
+            return False
+        if self.controller_factory is None:
+            from voice_control import VoiceController
+            self.voice = VoiceController(self.ctx.robot.config)
+        else:
+            self.voice = self.controller_factory()
+        self._stop.clear()
+        self._queue = queue.Queue()
+        self._closed = False
+        self._executor = threading.Thread(
+            target=self._execute_loop, daemon=True,
+            name="arc-voice-executor")
+        self._listener = threading.Thread(
+            target=self._listen_loop, daemon=True,
+            name="arc-voice-listener")
+        self._executor.start()
+        self._listener.start()
+        feedback(self.ctx, "ready")
+        return True
+
+    def stop(self):
+        if self.voice is None:
+            return False
+        self._stop.set()
+        self._queue.put(None)
+        current = threading.current_thread()
+        for thread in (self._listener, self._executor):
+            if thread is not None and thread is not current:
+                thread.join(timeout=2.0)
+        self._close_voice()
+        return True
+
+    def _close_voice(self):
+        if self.voice is not None and not self._closed:
+            self._closed = True
+            try:
+                self.voice.close()
+            except Exception:
+                pass
+
+    def _listen_loop(self):
+        try:
+            while not self._stop.is_set():
+                heard = self.voice.listen_result(
+                    stop_event=self._stop)
+                text = heard.get("text") if heard else None
+                if not text:
+                    continue
+                self.ctx.idle.note_activity()
+                feedback(self.ctx, "heard")
+                cmd = parse_command(
+                    text, bit_mm=self.voice.bit_mm,
+                    place_words=self.voice.place_words,
+                    procedures=self.voice.procedures,
+                    objects=self.voice.objects)
+                if cmd is None:
+                    feedback(self.ctx, "unsure")
+                    continue
+                action = cmd.get("action")
+                if action == "stop":
+                    # Deliberately bypass the command queue/lock.
+                    # The epoch also cancels voice commands still queued.
+                    self._epoch += 1
+                    self.ctx.robot.request_stop()
+                    print("\n[voice] Stop requested.")
+                    feedback(self.ctx, "stopped")
+                    continue
+                if action in ("quit", "voice_off"):
+                    print("\n[voice] Voice off. Typed commands still work.")
+                    break
+                self._queue.put((self._epoch, cmd))
+        except Exception as e:
+            if not self._stop.is_set():
+                print(f"\n[voice] Listener stopped: {e}")
+        finally:
+            self._stop.set()
+            self._queue.put(None)
+            self._close_voice()
+
+    def _execute_loop(self):
+        while True:
+            item = self._queue.get()
+            if item is None:
+                return
+            epoch, cmd = item
+            if epoch != self._epoch:
+                if self.on_command_done is not None:
+                    self.on_command_done()
+                continue
+            try:
+                with self.ctx.lock:
+                    execute(self.ctx, cmd, source="voice")
+                    safety_feedback(self.ctx)
+                    self.ctx.idle.note_activity()
+            except Exception as e:
+                print(f"\n[voice] Command failed: {e}")
+            finally:
+                if self.on_command_done is not None:
+                    self.on_command_done()
+
+
 def keyboard_loop(ctx):
     print("\nARC_Muse control. ARC is DISARMED - type 'wake' to arm it.")
     print("Commands:" + HELP)
+    voice_service = VoiceService(
+        ctx,
+        on_command_done=lambda: print("\nARC> ", end="", flush=True))
     while True:
         try:
             raw = input("\nARC> ").strip().lower()
@@ -627,11 +832,31 @@ def keyboard_loop(ctx):
         if not raw:
             continue
         ctx.idle.note_activity()
-        if raw == "voice":
-            voice_loop(ctx)
+        if raw in ("voice", "voice on"):
+            if voice_service.running:
+                print("Voice is already on. Typed commands still work; "
+                      "say 'voice off' or type 'voice off' to stop it.")
+            else:
+                try:
+                    voice_service.start()
+                    print("Voice on. Speak commands or type them; "
+                          "'voice off' stops listening.")
+                except Exception as e:
+                    print(f"Voice unavailable: {e}")
+            continue
+        if raw == "voice off":
+            print("Voice off." if voice_service.stop()
+                  else "Voice is already off.")
+            continue
+        if raw == "voice status":
+            print("Voice: on" if voice_service.running else "Voice: off")
             continue
         if raw == "voice test":
-            voice_loop(ctx, diagnostic=True)
+            if voice_service.running:
+                print("Voice is already on; type 'voice off' before "
+                      "running the diagnostic.")
+            else:
+                voice_loop(ctx, diagnostic=True)
             continue
         if raw == "voice setup":
             try:
@@ -661,6 +886,7 @@ def keyboard_loop(ctx):
         with ctx.lock:
             if cmd is not None:
                 if cmd.get("action") == "quit":
+                    voice_service.stop()
                     break
                 execute(ctx, cmd)
             # One safety pass after every command: grip timeout/current.
@@ -679,7 +905,7 @@ def voice_loop(ctx, diagnostic=False):
         print("Voice test: no motion will run. "
               "Say commands, then 'quit' to exit.")
     else:
-        print("Voice mode. Say a command ('quit' exits voice mode).")
+        print("Voice mode. Speak a command... ('quit' exits voice mode).")
     feedback(ctx, "ready")
     try:
         while True:

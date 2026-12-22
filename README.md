@@ -119,7 +119,9 @@ pip install -r requirements-voice.txt    # vosk, pyaudio
 voice devices   # list microphones
 voice setup     # find/download the speech model
 voice test      # diagnostic only: level, confidence, transcript, parse
-voice           # live voice control
+voice           # background voice alongside typed commands
+voice off       # stop listening (typed commands keep working)
+voice status    # report whether background voice is on
 ```
 
 `config.json` → `voice.input_device_name` can select a microphone by
@@ -134,8 +136,11 @@ millimetres ("up ten", "forward thirty"); joint angles are available
 every five degrees; and common synonyms/politeness variants are
 recognised. "Pour" / "pour me a drink" smoothly rolls the wrist to
 the configured pour angle, holds, and returns — only while ARC is
-holding the shochu bottle. There is no wake word yet, and spoken stop cannot
-interrupt a move already executing.
+holding the shochu bottle. There is no wake word yet. Background voice
+and typed commands coexist: ordinary voice commands queue serially with
+typed work, while spoken "stop" bypasses the queue, cancels queued voice
+commands, and requests a cooperative stop of motion already executing.
+Spoken "quit" or "voice off" turns listening off without shutting ARC down.
 
 Optional webcam stills use ffmpeg/V4L2 if installed, otherwise OpenCV:
 
@@ -199,7 +204,8 @@ sound on|off          buzzer on/off (mute keeps the volume setting)
 volume [0..1|up|down|quiet|normal|loud|off]   buzzer volume (bare = report)
 status                joint angles + grip xyz from kinematics
 parse <text>          test the voice parser on a phrase (no motion)
-voice                 voice mode (optional deps required)
+voice [on|off|status] background voice alongside typed commands
+rock on               Back in Black riff + headbang (empty gripper)
 voice test            microphone diagnostic, no motion
 voice devices         list microphone input devices
 voice setup           find/download the Vosk speech model

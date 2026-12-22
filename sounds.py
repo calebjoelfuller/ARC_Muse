@@ -154,6 +154,39 @@ DEFAULT_TUNES = {
         {"silence": 70},
         {"sweep": [1175, 880], "steps": 7, "ms": 65},
     ],
+    # Full two-bar riff cycle at 92 BPM, monophonic piezo version.
+    # Chord groups are two sixteenth hits into a longer hit (.._),
+    # cut slightly short: E, D-D-D---, A-A-A---, then the fill
+    # G-E-D-B-A(bend/release)-G.
+    "back_in_black_riff": [
+        {"freq": 330, "ms": 450},
+        {"silence": 528},
+        {"freq": 294, "ms": 110},
+        {"silence": 53},
+        {"freq": 294, "ms": 110},
+        {"silence": 53},
+        {"freq": 294, "ms": 550},
+        {"silence": 428},
+        {"freq": 220, "ms": 110},
+        {"silence": 53},
+        {"freq": 220, "ms": 110},
+        {"silence": 53},
+        {"freq": 220, "ms": 550},
+        {"silence": 815},
+        {"freq": 392, "ms": 135},
+        {"silence": 28},
+        {"freq": 330, "ms": 135},
+        {"silence": 28},
+        {"freq": 294, "ms": 135},
+        {"silence": 28},
+        {"freq": 247, "ms": 135},
+        {"silence": 28},
+        {"sweep": [220, 247], "steps": 6, "ms": 135},
+        {"silence": 28},
+        {"freq": 220, "ms": 135},
+        {"silence": 28},
+        {"freq": 196, "ms": 135},
+    ],
     "ack": [{"freq": 880, "ms": 40}, {"freq": 1320, "ms": 50}],
     "happy": [
         {"sweep": [500, 1500], "steps": 10, "ms": 160},
@@ -394,6 +427,9 @@ class ArcBuzzer:
 
     def rest(self):
         self.play("rest")
+
+    def stop(self):
+        self._stop_wave()
 
     def close(self):
         self._stop_wave()

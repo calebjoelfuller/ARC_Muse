@@ -164,7 +164,9 @@ def _base_phrases(objects=()):
         "full power", "gentle", "slow down",
         "yes", "no", "confirm", "cancel",
         "take a photo", "take photo", "photo", "camera test",
-        "look at me", "pour", "pour a drink", "pour me a drink",
+        "look at me", "pour", "pour me", "pour a drink",
+        "pour me a drink", "bring", "fetch", "grip", "gripper",
+        "voice off", "rock on",
     ] + list(SEQUENCE_NAMES)
 
     for obj in objects:
@@ -172,6 +174,7 @@ def _base_phrases(objects=()):
             phrases.append(f"fetch {spoken}")
             phrases.append(f"grasp {spoken}")
             phrases.append(f"grab {spoken}")
+            phrases.append(f"grip {spoken}")
             phrases.append(f"get the {spoken}")
             phrases.append(f"fetch the {spoken}")
             phrases.append(f"bring me the {spoken}")
@@ -350,11 +353,15 @@ def parse_command(text, bit_mm=DEFAULT_BIT_MM, place_words=(),
 
     if text in ("sleep", "go to sleep", "disarm"):
         return {"action": "sleep"}
-    if text in ("pour", "pour a drink", "pour me a drink"):
+    if text in ("pour", "pour me", "pour a drink", "pour me a drink"):
         return {"action": "pour"}
+    if text == "voice off":
+        return {"action": "voice_off"}
+    if text == "rock on":
+        return {"action": "rock_on"}
     if text in ("bring", "fetch", "get"):
         return {"action": "fetch_unspecified"}
-    if text in ("grip", "grasp", "grab"):
+    if text in ("grip", "gripper", "grasp", "grab"):
         return {"action": "grasp_unspecified"}
 
     if any(w in words for w in ["stop", "freeze", "halt"]):
@@ -405,7 +412,7 @@ def parse_command(text, bit_mm=DEFAULT_BIT_MM, place_words=(),
         if text not in procedures:
             return None
 
-    if words and words[0] in ("grasp", "grab"):
+    if words and words[0] in ("grasp", "grab", "grip"):
         obj = _find_object(text, objects)
         if obj:
             return {"action": "grasp", "object": obj}
