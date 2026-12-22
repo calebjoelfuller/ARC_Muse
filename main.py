@@ -156,16 +156,18 @@ def rock_on(ctx):
         return False
     saved = robot.get_current_angles()
     pitch = saved["wrist_pitch"]
-    down = {"wrist_pitch": pitch + 14, "shoulder": saved["shoulder"] - 3,
-            "elbow": saved["elbow"] + 4}
-    up = {"wrist_pitch": pitch - 8, "shoulder": saved["shoulder"] + 2,
-          "elbow": saved["elbow"] - 3}
+    # Subtle: wrist-pitch nods only, with one elbow dip on the first
+    # note for a little body English, then back to pitch alone.
+    first_down = {"wrist_pitch": pitch + 12, "elbow": saved["elbow"] + 5}
+    first_up = {"wrist_pitch": pitch - 6, "elbow": saved["elbow"]}
+    down = {"wrist_pitch": pitch + 12}
+    up = {"wrist_pitch": pitch - 6}
     # Note-timed choreography (seconds from riff start). Nods land on
     # E, then each D and A hit (.._ groups); during the final fill
     # the gripper opens/closes twice, one move per quarter-note span.
     timeline = [
-        (0.000, down, 0.22),   # E
-        (0.450, up, 0.30),
+        (0.000, first_down, 0.22),   # E
+        (0.450, first_up, 0.30),
         (0.978, down, 0.13),   # D .
         (1.141, up, 0.13),     # D .
         (1.304, down, 0.30),   # D ___
