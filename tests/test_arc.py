@@ -306,7 +306,10 @@ def test_hold_timeout_warns_then_eases_off(armed_robot, clock, config):
     assert armed_robot.check_safety() == "ease_off"
     eased = armed_robot.get_current_angles()["gripper"]
     assert eased == start_angle - config["safety"]["grip_ease_off_deg"]
-    # Hold tracking cleared: no repeated ease-off.
+    # Easing off is not releasing: still holding, just more gently,
+    # and the safety clock restarts so it does not immediately repeat.
+    assert armed_robot.holding_object == "pen"
+    assert armed_robot.grip_eased
     assert armed_robot.check_safety() is None
 
 
@@ -620,10 +623,31 @@ def test_pour_requires_bottle_and_restores_roll(
     execute(ctx, {"action": "pour"})
     assert armed_robot.get_current_angles()["wrist_roll"] == 0
 
+    assert parse_cli("pour drink", ctx) == {"action": "pour"}
+    armed_robot.move_all({"base": -75, "shoulder": 65, "elbow": 40,
+                          "wrist_pitch": 27})
     armed_robot.grasp("shochu_bottle")
+    buzzer = ctx.sound
+    buzzer.played.clear()
     execute(ctx, {"action": "pour"})
-    assert armed_robot.get_current_angles()["wrist_roll"] == 0
+    angles = armed_robot.get_current_angles()
+    assert angles["base"] == 0
+    assert angles["shoulder"] == -30
+    assert angles["elbow"] == -30
+    assert angles["wrist_pitch"] == 0
+    assert angles["wrist_roll"] == 0
+    assert angles["gripper"] == -40
+    assert "question" in buzzer.played
     assert armed_robot.holding_object == "shochu_bottle"
+
+    # An eased grip is still a hold: pour re-grips before moving home.
+    armed_robot.safety._grip_since -= 61
+    assert armed_robot.check_safety() == "ease_off"
+    assert armed_robot.holding_object == "shochu_bottle"
+    assert armed_robot.get_current_angles()["gripper"] == -45
+    execute(ctx, {"action": "pour"})
+    assert armed_robot.get_current_angles()["gripper"] == -40
+    assert not armed_robot.grip_eased
 
 
 def test_background_voice_coexists_and_stop_bypasses_queue(
@@ -883,7 +907,8 @@ def test_safety_monitor_eases_grip_without_another_command(
     armed_robot.safety._grip_since -= 61
     monitor = SafetyMonitor(ctx, interval_s=0.01)
     assert monitor.check_once() == "ease_off"
-    assert armed_robot.holding_object is None
+    assert armed_robot.holding_object == "pen"
+    assert armed_robot.grip_eased
 
 
 def test_voice_spoken_object_names_and_camera_phrases(config):
@@ -943,6 +968,7 @@ def test_voice_spoken_object_names_and_camera_phrases(config):
     assert parse_command("bring") == {"action": "fetch_unspecified"}
     assert parse_command("grip") == {"action": "grasp_unspecified"}
     assert parse_command("pour me a drink") == {"action": "pour"}
+    assert parse_command("pour drink") == {"action": "pour"}
     assert parse_command("pour me") == {"action": "pour"}
     assert parse_command("gripper") == {"action": "grasp_unspecified"}
     assert parse_command(

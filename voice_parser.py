@@ -164,7 +164,7 @@ def _base_phrases(objects=()):
         "full power", "gentle", "slow down",
         "yes", "no", "confirm", "cancel",
         "take a photo", "take photo", "photo", "camera test",
-        "look at me", "pour", "pour me", "pour a drink",
+        "look at me", "pour", "pour drink", "pour me", "pour a drink",
         "pour me a drink", "bring", "fetch", "grip", "gripper",
         "voice off", "rock on", "jingle bells",
     ] + list(SEQUENCE_NAMES)
@@ -353,7 +353,8 @@ def parse_command(text, bit_mm=DEFAULT_BIT_MM, place_words=(),
 
     if text in ("sleep", "go to sleep", "disarm"):
         return {"action": "sleep"}
-    if text in ("pour", "pour me", "pour a drink", "pour me a drink"):
+    if text in ("pour", "pour drink", "pour me", "pour a drink",
+                "pour me a drink"):
         return {"action": "pour"}
     if text == "voice off":
         return {"action": "voice_off"}

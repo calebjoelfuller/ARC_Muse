@@ -777,9 +777,13 @@ class Robot:
         self.current_angles["gripper"] = target
         print(f"Gripper eased off ({why}) -> {target:.1f} deg")
 
+    @property
+    def grip_eased(self):
+        return self.safety.grip_eased
+
     def _on_grip_ease_off(self, degrees):
         self._ease_gripper(degrees, "hold timeout")
-        self.holding_object = None
+        # Still holding, just more gently: do not forget the object.
 
     def _on_current_backoff(self, degrees, current_ma):
         self._ease_gripper(
@@ -827,7 +831,8 @@ class Robot:
     def status(self):
         hold = ""
         if self.holding_object is not None:
-            hold = f" ({self.safety.hold_seconds():.0f}s)"
+            eased = ", eased" if self.grip_eased else ""
+            hold = f" ({self.safety.hold_seconds():.0f}s{eased})"
         lines = ["", "ARC Status", "----------",
                  f"armed: {self.armed}   holding: "
                  f"{self.holding_object}{hold}   "

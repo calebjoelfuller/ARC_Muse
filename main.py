@@ -24,6 +24,7 @@ Commands:
   return                bench assistant: handover -> slot
   hold                  bench assistant: hold carried object at handover
   sequence <name>       wave / nod / yes / shake / ...
+  pour [drink]          home, question beep, wait, then pour bottle
   rock on               Back in Black riff + headbang (empty gripper)
   jingle bells          Jingle Bells chorus + wrist nods (empty gripper)
   procedure <name>      take / give / ...
@@ -274,6 +275,61 @@ def jingle_bells(ctx):
     return True
 
 
+def pour_drink(ctx):
+    """Pour from HOME, never from wherever the bottle was grabbed.
+
+    If the grip had eased off for safety, re-grip the bottle at its
+    calibrated angle first. Then return to HOME (preserving the grip),
+    beep a question, and wait so Caleb can put a glass underneath.
+    """
+    robot = ctx.robot
+    if robot.holding_object != "shochu_bottle":
+        print("Pour refused: ARC is not holding the bottle.")
+        return False
+    pour = robot.config.get("pour") or {}
+    roll = float(pour.get("roll_deg", 90))
+    tilt_s = float(pour.get("tilt_s", 2.0))
+    hold_s = float(pour.get("hold_s", 2.0))
+    return_s = float(pour.get("return_s", 2.0))
+    ready_wait_s = float(pour.get("ready_wait_s", 2.0))
+
+    if robot.grip_eased:
+        print("Grip had eased off; re-gripping the bottle first.")
+        robot.grasp("shochu_bottle")
+
+    home = robot.poses.get("home") or {}
+    angles = robot.get_current_angles()
+    away_from_home = any(
+        abs(angles.get(joint, 0.0) - float(target)) > 2.0
+        for joint, target in home.items() if joint != "gripper")
+    if away_from_home:
+        print("Not pouring over there. Home first.")
+    # go_to_pose preserves the gripper angle while holding an object.
+    if not robot.home():
+        return False
+
+    print("Glass ready? Pouring shortly.")
+    if ctx.sound is not None:
+        ctx.sound.play("question")
+    waited = 0.0
+    while waited < ready_wait_s:
+        robot.check_stop()
+        step = min(0.05, ready_wait_s - waited)
+        robot._sleep(step)
+        waited += step
+    robot.check_stop()
+
+    start_roll = robot.get_current_angles().get("wrist_roll", 0.0)
+    print(f"Pouring: wrist_roll -> {roll:.0f} deg")
+    robot.move_all(
+        {"wrist_roll": roll}, duration=tilt_s, profile="smooth")
+    robot._sleep(hold_s)
+    robot.move_all(
+        {"wrist_roll": start_roll}, duration=return_s,
+        profile="smooth")
+    return True
+
+
 def execute(ctx, cmd, nested=False, source="keyboard"):
     """Run one command dict (from the CLI parser or the voice parser)."""
     robot, sound = ctx.robot, ctx.sound
@@ -373,26 +429,8 @@ def execute(ctx, cmd, nested=False, source="keyboard"):
                   + ", ".join(sorted(robot.config.get("objects", {}))))
             feedback(ctx, "unsure")
         elif action == "pour":
-            if robot.holding_object != "shochu_bottle":
-                print("Pour refused: ARC is not holding the bottle.")
-                feedback(ctx, "refused")
-            else:
-                pour = robot.config.get("pour") or {}
-                roll = float(pour.get("roll_deg", 90))
-                tilt_s = float(pour.get("tilt_s", 2.0))
-                hold_s = float(pour.get("hold_s", 2.0))
-                return_s = float(pour.get("return_s", 2.0))
-                start_roll = robot.get_current_angles().get(
-                    "wrist_roll", 0.0)
-                print(f"Pouring: wrist_roll -> {roll:.0f} deg")
-                robot.move_all(
-                    {"wrist_roll": roll}, duration=tilt_s,
-                    profile="smooth")
-                robot._sleep(hold_s)
-                robot.move_all(
-                    {"wrist_roll": start_roll}, duration=return_s,
-                    profile="smooth")
-                feedback(ctx, "done")
+            ok = pour_drink(ctx)
+            feedback(ctx, "done" if ok else "refused")
         elif action == "return":
             ok = ctx.bench.return_item()
             feedback(ctx, "done" if ok else "refused")
@@ -564,6 +602,8 @@ def parse_cli(raw, ctx):
         return {"action": "rock_on"}
     if raw == "jingle bells":
         return {"action": "jingle_bells"}
+    if raw in ("pour", "pour drink", "pour me a drink"):
+        return {"action": "pour"}
     if cmd == "photo" or raw == "camera test":
         return {"action": "photo"}
     if cmd == "status":

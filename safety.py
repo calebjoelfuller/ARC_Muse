@@ -52,6 +52,7 @@ class SafetySupervisor:
         self.armed = False
         self._grip_since = None      # clock time the current grip began
         self._grip_object = None
+        self._grip_eased = False
         self._warned = False
 
     # -- arm / disarm -------------------------------------------------
@@ -80,6 +81,10 @@ class SafetySupervisor:
     def holding_object(self):
         return self._grip_object
 
+    @property
+    def grip_eased(self):
+        return self._grip_eased
+
     def hold_seconds(self, now=None):
         if self._grip_since is None:
             return 0.0
@@ -88,11 +93,13 @@ class SafetySupervisor:
     def start_hold(self, object_name=None):
         self._grip_since = self._clock()
         self._grip_object = object_name
+        self._grip_eased = False
         self._warned = False
 
     def end_hold(self):
         self._grip_since = None
         self._grip_object = None
+        self._grip_eased = False
         self._warned = False
 
     # -- periodic check (call from the main loop) ----------------------
@@ -107,9 +114,13 @@ class SafetySupervisor:
         now = self._clock() if now is None else now
         elapsed = now - self._grip_since
         if elapsed >= self.release_s:
-            # End the hold BEFORE the callback so a callback that moves
-            # the gripper cannot re-enter and re-trigger this branch.
-            self.end_hold()
+            # Easing off is not releasing: ARC may still be holding the
+            # object, just more gently. Keep the object tracked, mark
+            # the grip eased, and restart the clock so the next safety
+            # interval is measured from the gentler grip.
+            self._grip_since = now
+            self._grip_eased = True
+            self._warned = False
             if self._on_ease_off is not None:
                 self._on_ease_off(self.ease_off_deg)
             return "ease_off"
@@ -136,5 +147,6 @@ class SafetySupervisor:
         if self._on_current_backoff is not None:
             self._on_current_backoff(self.backoff_deg, float(current_ma))
         self._grip_since = self._clock()
+        self._grip_eased = True
         self._warned = False
         return "current_backoff"

@@ -134,9 +134,12 @@ rather than "fetch shochu bottle", and "sound on" rather than
 ("up", "forward") mean one standard nudge; unitless numbers are
 millimetres ("up ten", "forward thirty"); joint angles are available
 every five degrees; and common synonyms/politeness variants are
-recognised. "Pour" / "pour me a drink" smoothly rolls the wrist to
-the configured pour angle, holds, and returns — only while ARC is
-holding the shochu bottle. There is no wake word yet. Background voice
+recognised. "Pour" / "pour drink" / "pour me a drink" works typed or
+spoken, only while ARC is holding the shochu bottle. If the grip had
+eased off, ARC re-grips first; then it returns home (preserving the
+grip), beeps a question, waits two seconds for a glass to be placed,
+smoothly rolls the wrist to the configured pour angle, holds, and
+returns upright. There is no wake word yet. Background voice
 and typed commands coexist: ordinary voice commands queue serially with
 typed work, while spoken "stop" bypasses the queue, cancels queued voice
 commands, and requests a cooperative stop of motion already executing.
