@@ -25,6 +25,7 @@ Commands:
   hold                  bench assistant: hold carried object at handover
   sequence <name>       wave / nod / yes / shake / ...
   rock on               Back in Black riff + headbang (empty gripper)
+  jingle bells          Jingle Bells chorus + wrist nods (empty gripper)
   procedure <name>      take / give / ...
   beep [tune]           ready / heard / understood / done / unsure / ...
   personality <mode>    off / work / alive / lively (bare = report)
@@ -210,6 +211,69 @@ def rock_on(ctx):
     return True
 
 
+def jingle_bells(ctx):
+    """Jingle Bells chorus opening with subtle wrist-pitch nods.
+
+    Refuses while holding anything and restores the exact starting
+    wrist-pitch pose afterwards.
+    """
+    robot = ctx.robot
+    if robot.holding_object is not None:
+        print("Jingle bells refused: put the drink down first.")
+        return False
+    saved = robot.get_current_angles()
+    pitch = saved["wrist_pitch"]
+    down = {"wrist_pitch": pitch + 10}
+    up = {"wrist_pitch": pitch - 5}
+    # Note onsets from the approved preview. Each note gets a small
+    # dip; longer notes rise again before the next phrase.
+    timeline = [
+        (0.000, down, 0.18),
+        (0.310, up, 0.18),
+        (0.620, down, 0.25),
+        (1.000, up, 0.20),
+        (1.250, down, 0.18),
+        (1.560, up, 0.18),
+        (1.870, down, 0.25),
+        (2.250, up, 0.20),
+        (2.500, down, 0.18),
+        (2.810, up, 0.18),
+        (3.120, down, 0.25),
+        (3.590, up, 0.12),
+        (3.750, down, 0.30),
+        (4.400, up, 0.30),
+    ]
+    sound_thread = None
+    print("Jingle bells.")
+    if ctx.sound is not None:
+        sound_thread = threading.Thread(
+            target=ctx.sound.play, args=("jingle_bells",),
+            daemon=True, name="arc-jingle-bells")
+        sound_thread.start()
+    start = time.monotonic()
+    try:
+        for at_s, targets, duration in timeline:
+            robot.check_stop()
+            remaining = start + at_s - time.monotonic()
+            if remaining > 0:
+                robot._sleep(remaining)
+            robot.move_all(
+                targets, duration=duration, quiet=True, profile="smooth")
+        remaining = start + 4.990 - time.monotonic()
+        if remaining > 0:
+            robot._sleep(remaining)
+        robot.move_all(
+            {"wrist_pitch": saved["wrist_pitch"]},
+            duration=0.35, quiet=True, profile="smooth")
+    except Exception:
+        if ctx.sound is not None and hasattr(ctx.sound, "stop"):
+            ctx.sound.stop()
+        raise
+    if sound_thread is not None:
+        sound_thread.join(timeout=0.5)
+    return True
+
+
 def execute(ctx, cmd, nested=False, source="keyboard"):
     """Run one command dict (from the CLI parser or the voice parser)."""
     robot, sound = ctx.robot, ctx.sound
@@ -220,7 +284,7 @@ def execute(ctx, cmd, nested=False, source="keyboard"):
     # acceptance too, so ARC feels responsive before it moves.
     understood_before = {
         "fetch", "return", "hold", "grasp", "release",
-        "procedure", "sequence", "pour", "rock_on",
+        "procedure", "sequence", "pour", "rock_on", "jingle_bells",
     }
     short_motion = {
         "move", "joints", "gripper_open", "nudge", "more", "less",
@@ -356,6 +420,9 @@ def execute(ctx, cmd, nested=False, source="keyboard"):
             feedback(ctx, "done" if ok else "refused")
         elif action == "rock_on":
             ok = rock_on(ctx)
+            feedback(ctx, "done" if ok else "refused")
+        elif action == "jingle_bells":
+            ok = jingle_bells(ctx)
             feedback(ctx, "done" if ok else "refused")
         elif action == "procedure":
             def dispatch(step_cmd):
@@ -495,6 +562,8 @@ def parse_cli(raw, ctx):
         return {"action": "help"}
     if raw == "rock on":
         return {"action": "rock_on"}
+    if raw == "jingle bells":
+        return {"action": "jingle_bells"}
     if cmd == "photo" or raw == "camera test":
         return {"action": "photo"}
     if cmd == "status":

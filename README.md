@@ -206,6 +206,7 @@ status                joint angles + grip xyz from kinematics
 parse <text>          test the voice parser on a phrase (no motion)
 voice [on|off|status] background voice alongside typed commands
 rock on               Back in Black riff + headbang (empty gripper)
+jingle bells          Jingle Bells chorus + wrist nods (empty gripper)
 voice test            microphone diagnostic, no motion
 voice devices         list microphone input devices
 voice setup           find/download the Vosk speech model

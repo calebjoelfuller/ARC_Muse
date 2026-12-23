@@ -703,10 +703,17 @@ def test_rock_on_restores_pose_and_refuses_while_holding(
     assert "back_in_black_riff" in buzzer.played
     assert armed_robot.get_current_angles() == before
 
+    assert parse_cli("jingle bells", ctx) == {"action": "jingle_bells"}
+    execute(ctx, {"action": "jingle_bells"})
+    assert "jingle_bells" in buzzer.played
+    assert armed_robot.get_current_angles() == before
+
     armed_robot.grasp("shochu_bottle")
     buzzer.played.clear()
     execute(ctx, {"action": "rock_on"})
     assert "back_in_black_riff" not in buzzer.played
+    execute(ctx, {"action": "jingle_bells"})
+    assert "jingle_bells" not in buzzer.played
 
 
 def test_lively_feedback_uses_r2_tunes(config):
@@ -943,6 +950,7 @@ def test_voice_spoken_object_names_and_camera_phrases(config):
             "action": "grasp", "object": "shochu_bottle"}
     assert parse_command("voice off") == {"action": "voice_off"}
     assert parse_command("rock on") == {"action": "rock_on"}
+    assert parse_command("jingle bells") == {"action": "jingle_bells"}
     # Every phrase Vosk can return must parse to a command.
     for phrase in grammar:
         assert parse_command(

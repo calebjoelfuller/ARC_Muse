@@ -166,7 +166,7 @@ def _base_phrases(objects=()):
         "take a photo", "take photo", "photo", "camera test",
         "look at me", "pour", "pour me", "pour a drink",
         "pour me a drink", "bring", "fetch", "grip", "gripper",
-        "voice off", "rock on",
+        "voice off", "rock on", "jingle bells",
     ] + list(SEQUENCE_NAMES)
 
     for obj in objects:
@@ -359,6 +359,8 @@ def parse_command(text, bit_mm=DEFAULT_BIT_MM, place_words=(),
         return {"action": "voice_off"}
     if text == "rock on":
         return {"action": "rock_on"}
+    if text == "jingle bells":
+        return {"action": "jingle_bells"}
     if text in ("bring", "fetch", "get"):
         return {"action": "fetch_unspecified"}
     if text in ("grip", "gripper", "grasp", "grab"):
